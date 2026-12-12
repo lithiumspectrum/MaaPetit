@@ -9,6 +9,7 @@ import type { Instance, ProjectInterface, SelectedTask } from '@/types/interface
 const PROJECT_INTERFACE: Pick<ProjectInterface, 'task'> = {
   task: [
     { name: 'claim_mail', label: '领取邮件', entry: 'MaaPetit_ClaimMail' },
+    { name: 'pond_loop', label: '人工渔场', entry: 'MaaPetit_Pond' },
     { name: 'fishing_spot', label: '定点自动钓鱼', entry: 'MaaPetit_Fishing' },
     { name: 'fishing_coastal', label: '海岸巡逻自动钓鱼', entry: 'MaaPetit_CoastalFishing' },
     { name: 'fishing_bazaar_bridge', label: '星空街市绕桥钓鱼', entry: 'MaaPetit_BazaarBridgeFishing' },
@@ -42,6 +43,14 @@ function makeInstance(
 }
 
 describe('fishing overlay visibility & active detection', () => {
+  it('recognizes pond patrol by entry without a custom name', () => {
+    expect(isFishingOverlayActive({
+      quickFishingStatus: 'idle',
+      instances: [makeInstance('pond', true, [makeTask('task', 'pond_loop')])],
+      projectInterface: PROJECT_INTERFACE,
+    })).toBe(true);
+  });
+
   it('stays inactive when no fishing task is running', () => {
     const active = isFishingOverlayActive({
       quickFishingStatus: 'idle',

@@ -1,0 +1,355 @@
+"""Water-facing pursuit of a continuous printed line around freshwater ponds."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import atan2, cos, degrees, hypot, radians, sin
+
+import cv2
+import numpy as np
+
+from .coastal_ai import get_fish_detector
+from .coastal_vision import FishShadow, _fish_hud_mask
+from .img_types import Frame
+from .tree_chopping_line import LINE_FLANK_PX, LINE_TOPHAT_KERNEL_PX, LINE_TOPHAT_MIN, detect_route_line, segment_line_route
+from .tree_chopping_vision import PLAYER_TILE_CENTER_XY
+
+Vector = tuple[float, float]
+
+
+def pond_fish(frame: Frame) -> list[FishShadow]:
+    """The coastal water mask excludes constructed ponds. Use the model directly."""
+    model = get_fish_detector()
+    if model is None:
+        return []
+    hits = model.detect(frame, hud_mask=_fish_hud_mask(frame), conf_fish=0.42, conf_gold=0.42)
+    return [
+        FishShadow(h.cx, h.cy, h.area_px, h.confidence, h.box, h.dist_to_player,
+                   h.is_gold, "ai_gold" if h.is_gold else "ai_fish")
+        for h in hits if 65 <= h.dist_to_player <= 310
+    ]
+
+
+def shaded_rail(frame: Frame) -> Frame:
+    """Recover dim cyan paint only where a thin bright ridge has soil on both sides."""
+    line, soil, hsv = segment_line_route(frame)
+    cyan = cv2.inRange(hsv, (88, 56, 130), (118, 184, 255))
+    kernel = np.ones((LINE_TOPHAT_KERNEL_PX, LINE_TOPHAT_KERNEL_PX), np.uint8)
+    ridge = cv2.morphologyEx(hsv[:, :, 2], cv2.MORPH_TOPHAT, kernel)
+    k = LINE_FLANK_PX
+    flank = np.zeros_like(soil)
+    for shape in ((1, k), (k, 1)):
+        brush = np.ones(shape, np.uint8)
+        before = cv2.dilate(soil, brush, anchor=(0, 0))
+        after = cv2.dilate(soil, brush, anchor=(shape[1]-1, shape[0]-1))
+        flank = cv2.bitwise_or(flank, cv2.bitwise_and(before, after))
+    cyan[(ridge < LINE_TOPHAT_MIN) | (flank == 0)] = 0
+    return cv2.bitwise_or(line, cyan)
+
+
+def next_heading(mask: Frame, previous: Vector) -> Vector | None:
+    """Follow the outgoing crossing of a ring around the avatar, ignoring the incoming arc."""
+    x, y = PLAYER_TILE_CENTER_XY
+    r = 215
+    patch = mask[y-r:y+r+1, x-r:x+r+1]
+    # The head and equipped tool obscure the near line. Sample beyond the head.
+    # Ignore bright hair, clothes and the rod, even if they touch the road.
+    patch = patch.copy()
+    patch[r-150:r+48, r-47:r+47] = 0
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(patch)
+    candidates = []
+    for i in range(1, count):
+        if max(stats[i, 2:4]) < 48 or stats[i, cv2.CC_STAT_AREA] < 200:
+            continue
+        yy, xx = np.nonzero(labels == i)
+        dx, dy = xx - r, yy - r
+        dist = np.hypot(dx, dy)
+        if dist.min() > 164:
+            continue
+        radius = np.where((dy < -95) & (np.abs(dx) < 65), 157, 125)
+        band = (dist > radius - 21) & (dist < radius + 36)
+        if band.sum() < 30:
+            continue
+        # Split crossings even when the line stays visible beneath the character.
+        ring = np.zeros_like(patch)
+        ring[yy[band], xx[band]] = 255
+        _, _, parts, centres = cv2.connectedComponentsWithStats(ring)
+        for part, (cx, cy) in zip(parts[1:], centres[1:]):
+            if part[cv2.CC_STAT_AREA] < 55:
+                continue
+            vx, vy = (cx-r) / 1.22, cy-r
+            length = hypot(vx, vy)
+            if length < 65:
+                continue
+            unit = float(vx/length), float(vy/length)
+            score = unit[0]*previous[0] + unit[1]*previous[1]
+            if score > -0.18:
+                candidates.append((score, unit))
+    if candidates:
+        return max(candidates)[1]
+    # A tree can hide a straight section. Require road evidence on BOTH
+    # sides of the player, aligned with the last measured direction.
+    yy, xx = np.nonzero(mask)
+    u, v = previous
+    # After a camera turn, rails can be diagonal. Estimate the continuation
+    # from both visible segments instead of extending a steering correction.
+    dx, dy = (xx-x)/1.22, yy-y
+    along = dx*u + dy*v
+    cross = dy*u - dx*v
+    corridor = np.abs(cross) < (45 + 0.38*np.abs(along))
+    ahead = corridor & (along > 140) & (along < 560)
+    behind = corridor & (along < -90) & (along > -550)
+    if ahead.sum() > 320 and behind.sum() > 320:
+        ax, ay = float(np.median(dx[ahead])), float(np.median(dy[ahead]))
+        bx, by = float(np.median(dx[behind])), float(np.median(dy[behind]))
+        length = hypot(ax, ay)
+        if abs(ax*by-ay*bx) / hypot(ax-bx, ay-by) < 62:
+            return ax/length, ay/length
+    return None
+
+
+def water_turn(frame: Frame, direction: Vector) -> float:
+    """Measure blue water on both sides of the rail, including behind the avatar."""
+    sample = frame[90:710:5, 190:1090:5]
+    hsv = cv2.cvtColor(sample, cv2.COLOR_BGR2HSV)
+    yy, xx = np.nonzero(cv2.inRange(hsv, (83, 68, 32), (121, 255, 255)))
+    dx, dy = (xx*5 - 450)/1.22, yy*5 - 360
+    u, v = direction
+    along = dx*u + dy*v
+    across = dy*u - dx*v
+    near = (np.abs(along) < 190) & (np.abs(across) < 350)
+    right = np.count_nonzero(near & (across > 90))
+    left = np.count_nonzero(near & (across < -90))
+    if max(right, left) < 460 or max(right, left) < 1.45 * min(right, left):
+        return 0.0
+    # Screen coordinates are y-down. Turn toward the water-facing normal.
+    side = 1 if right > left else -1
+    angle = degrees(atan2(-side*v, -side*u))
+    return max(-95.0, min(95.0, angle)) if abs(angle) > 48 else 0.0
+
+
+def rotate_heading(direction: Vector, angle: float) -> Vector:
+    a = radians(angle)
+    x, y = direction
+    return x*cos(a) + y*sin(a), y*cos(a) - x*sin(a)
+
+
+def walk(adapter, vector: Vector, *, run: bool = False, face_only: bool = False) -> None:
+    from .action.tree_chopping import _release_binding
+
+    x, y = vector
+    major, minor = sorted(
+        [(abs(x), "right" if x > 0 else "left"), (abs(y), "backward" if y > 0 else "forward")],
+        reverse=True,
+    )
+    adapter.check()
+    key = adapter.bindings.get(major[1])
+    side = adapter.bindings.get(minor[1])
+    duration = 0.13 if face_only else (0.26 if run else 0.31)
+    diagonal = duration * minor[0] / major[0] if minor[0] > 0.13 else 0.0
+    sprint = adapter.bindings.get("sprint") if run else None
+    adapter._down(key)
+    try:
+        if sprint:
+            adapter.wait(0.055, restore=False)
+            adapter._down(sprint)
+        if diagonal:
+            adapter._down(side)
+            try:
+                adapter.wait(diagonal, restore=False)
+            finally:
+                _release_binding(adapter, side)
+        if diagonal < duration:
+            adapter.wait(duration - diagonal, restore=False)
+    finally:
+        try:
+            if sprint:
+                _release_binding(adapter, sprint)
+        finally:
+            _release_binding(adapter, key)
+
+
+def canopy_ahead(frame: Frame, heading: Vector) -> bool:
+    """Flowering crowns cover the stripe even when the distant road is off screen."""
+    x = int(640 + 205*heading[0])
+    y = int(450 + 170*heading[1])
+    hsv = cv2.cvtColor(frame[y-105:y+100, x-115:x+115], cv2.COLOR_BGR2HSV)
+    leaves = cv2.inRange(hsv, (35, 70, 24), (88, 255, 164))
+    blooms = cv2.inRange(hsv, (17, 95, 100), (35, 255, 255))
+    edges = cv2.Canny(hsv[:, :, 2], 40, 90)
+    return (cv2.countNonZero(leaves) > 18000 and cv2.countNonZero(blooms) > 350
+            and cv2.countNonZero(edges) > 1950)
+
+
+def lower_exit(frame: Frame) -> Vector | None:
+    """Short shaded line emerging below a canopy, clipped by the bottom edge."""
+    roi = frame[650:720, 570:710]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    blue = cv2.inRange(hsv, (93, 25, 140), (119, 130, 255))
+    _, _, stats, centres = cv2.connectedComponentsWithStats(blue)
+    for (_, _, width, height, area), (cx, _) in zip(stats[1:], centres[1:]):
+        if 6 <= width <= 42 and height >= 30 and area > 260:
+            dx = (float(cx) - 70) / 280
+            norm = hypot(dx, 1)
+            return dx / norm, 1 / norm
+    return None
+
+
+@dataclass
+class PondPatrol:
+    heading: Vector = (0.0, -1.0)
+    closed: bool = True
+    attempts: int = 0
+    lost: int = 0
+    steps: int = 0
+    last_catches: int = 0
+    previous_scene: Frame | None = None
+    stalled: int = 0
+    probes: int = 0
+    last_turn: int = -10
+    last_camera: int = -10
+    straight: int = 0
+    misses: int = 0
+    target: FishShadow | None = None
+
+    @property
+    def rapid(self) -> bool:
+        return self.misses >= 2
+
+    def missed(self) -> None:
+        if self.target is not None:
+            self.misses += 1
+            self.attempts = self.misses
+
+    def reset_target(self) -> None:
+        self.target = None
+        self.misses = 0
+
+    def matches(self, fish: FishShadow) -> bool:
+        prev = self.target
+        return (prev is not None and prev.is_gold == fish.is_gold
+                and hypot(fish.cx-prev.cx, fish.cy-prev.cy) <= 110
+                and 0.45 <= fish.area_px / max(1, prev.area_px) <= 2.2)
+
+    def advance(self, runtime, adapter, frame: Frame, catches: int) -> FishShadow | None:
+        scene = cv2.resize(frame[140:640, 240:1040], (100, 64))
+        scene[17:49, 40:60] = 0
+        if self.previous_scene is not None:
+            difference = cv2.absdiff(scene, self.previous_scene)
+            changed = np.count_nonzero(np.max(difference, axis=2) > 22)
+            self.stalled = self.stalled + 1 if changed < 90 else 0
+            self.previous_scene = None
+        if self.stalled >= 5:
+            self.lost = 5
+            runtime.log("连续移动后画面没有明显变化，检查角色是否受阻。")
+            return None
+        mask = detect_route_line(frame)
+        direction = next_heading(mask, self.heading)
+        if direction is None:
+            mask = cv2.bitwise_or(mask, shaded_rail(frame))
+            direction = next_heading(mask, self.heading)
+            if direction:
+                runtime.log("已通过暗色路面复查找回白线。", detail=True)
+        if direction is None and not self.steps and self.last_camera < 0:
+            # A restart after casting can leave both visible exits below the feet.
+            direction = next_heading(mask, (1.0, 0.0)) or next_heading(mask, (-1.0, 0.0))
+        if direction is None:
+            # The lower viewport ends only 270 px below the player. Probe
+            # briefly if a canopy hides the exit but the incoming rail remains.
+            reverse = (-self.heading[0], -self.heading[1])
+            back = next_heading(mask, reverse)
+            aligned = back and back[0]*reverse[0] + back[1]*reverse[1] > 0.80
+            vertical = abs(self.heading[1]) > 0.85
+            exit_vector = lower_exit(frame) if self.heading[1] > 0.85 and aligned else None
+            if exit_vector:
+                direction = exit_vector
+                self.probes = 0
+            elif self.closed:
+                if self.steps and self.probes < 6:
+                    self.probes += 1
+                    direction = self.heading
+                    runtime.log(f"闭环白线被挡，保持方向通过（{self.probes}/6）。", detail=True)
+            elif (self.steps and self.probes < 4 and (aligned or self.probes)
+                  and canopy_ahead(frame, self.heading)):
+                direction = self.heading
+                self.probes += 1
+            elif aligned and self.steps and vertical and self.probes < 2:
+                direction = self.heading
+                self.probes += 1
+            elif back and (aligned or not self.steps) and self.steps - self.last_turn >= 6:
+                if self.lost < 2:
+                    self.lost += 1
+                    runtime.sleep(0.15)
+                    return None
+                direction = back
+                self.heading = back
+                self.last_turn = self.steps
+                self.probes = 0
+                runtime.log("白线前方中断，沿来路折返。")
+        else:
+            self.probes = 0
+        if direction is None:
+            self.lost += 1
+            runtime.sleep(0.22)
+            return None
+        self.lost = 0
+        if self.steps - self.last_camera >= 4 and not self.probes:
+            angle = water_turn(frame, direction)
+            if angle:
+                from .action.tree_chopping import YAW_PX_PER_DEG, YAW_CAMERA_SETTLE_S
+                from .action.tree_chopping_line_route import _drag_yaw
+
+                runtime.log(f"水面在{'右' if angle > 0 else '左'}侧，镜头转动 {abs(angle):.0f}°。")
+                _drag_yaw(runtime, adapter, round(angle * YAW_PX_PER_DEG))
+                runtime.sleep(YAW_CAMERA_SETTLE_S)
+                self.reset_target()
+                self.last_camera = self.steps
+                self.heading = rotate_heading(direction, angle)
+                self.straight = 0
+                return None
+        if catches > self.last_catches:
+            self.reset_target()
+            self.last_catches = catches
+            self.attempts = 0
+        if not self.probes and self.attempts < (4 if self.rapid else 2):
+            fish = pond_fish(frame)
+            if fish:
+                runtime.sleep(0.10)
+                second = runtime.capture()
+                if second is not None:
+                    confirmed = [b for b in pond_fish(second)
+                                 if any(hypot(a.cx-b.cx, a.cy-b.cy) < 55 for a in fish)]
+                    if confirmed:
+                        self.straight = 0
+                        self.attempts += 1
+                        target = min(confirmed, key=lambda f: (not self.matches(f), f.dist_to_player))
+                        if not self.matches(target):
+                            self.reset_target()
+                        x, y = PLAYER_TILE_CENTER_XY
+                        dx, dy = (target.cx - x)/1.22, target.cy - y
+                        length = max(1.0, hypot(dx, dy))
+                        # A short directional tap faces the rod toward the target.
+                        walk(adapter, (dx/length, dy/length), face_only=True)
+                        runtime.sleep(0.10)
+                        fresh = runtime.capture()
+                        if fresh is None or runtime.stopped:
+                            return None
+                        nearby = [f for f in pond_fish(fresh)
+                                  if hypot(f.cx-target.cx, f.cy-target.cy) < 95]
+                        self.target = min(
+                            nearby, key=lambda f: hypot(f.cx-target.cx, f.cy-target.cy), default=None,
+                        )
+                        if self.target is None:
+                            self.reset_target()
+                        return self.target
+        self.reset_target()
+        stable = direction[0]*self.heading[0] + direction[1]*self.heading[1] > 0.985
+        self.straight = self.straight + 1 if stable and not self.probes else 0
+        run = self.straight >= 3 and self.steps - self.last_turn >= 3
+        self.heading = direction
+        self.steps += 1
+        self.attempts = 0
+        runtime.log(f"环线第 {self.steps} 步（{'奔跑' if run else '步行'}），方向 ({direction[0]:.2f}, {direction[1]:.2f})", detail=True)
+        self.previous_scene = scene
+        walk(adapter, direction, run=run)
+        runtime.sleep(0.16)
+        return None

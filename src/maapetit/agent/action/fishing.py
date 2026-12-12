@@ -24,6 +24,9 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import assert_never
 
+from maapetit.agent.coastal_ai import get_fish_detector
+from maapetit.agent.pond import PondPatrol, pond_fish
+from maapetit.agent.fish_rarity import lookup_species_rarity
 from maa.custom_action import CustomAction
 
 from maapetit.agent.img_types import Frame
@@ -114,6 +117,7 @@ from maapetit.agent.fishing_vision import (
     retract_cast_and_wait,
     retract_if_line_still_active,
     run_reel_loop,
+    score_catch_toast_frame,
     set_left_hold as _set_left_hold,
 )
 from maapetit.agent.food_vision import FoodVision, dismiss_overeat_confirm, perform_safe_eat
@@ -152,7 +156,13 @@ class FishingAction(CustomAction):
         adapter = runtime._foreground_input()
 
         params = parse_custom_param(argv.custom_action_param)
-        stop_policy = parse_fishing_stop_policy(params, mode="spot")
+        # PI option overrides may replace the complete custom_action_param.
+        is_pond = getattr(argv, "node_name", "") == "MaaPetit_Pond" or params.get("pond_loop")
+        patrol = PondPatrol(closed=params.get("route_mode") != "open") if is_pond else None
+        if patrol:
+            params.setdefault("no_catch_stop_minutes", 10)
+        title = "环线钓鱼" if patrol else "定点自动钓鱼"
+        stop_policy = parse_fishing_stop_policy(params, mode="coastal" if patrol else "spot")
         if stop_policy.is_invalid_custom:
             runtime.log("已启用自定义停止条件，但未设置有效的钓获条数或最长执行时长，定点自动钓鱼安全停止。")
             return False
@@ -181,6 +191,9 @@ class FishingAction(CustomAction):
         stop_ctrl.start()
 
         aim_enabled = auto_aim and coastal_vision.reticle_ready
+        if patrol and (not aim_enabled or get_fish_detector() is None):
+            runtime.log("环线钓鱼需要鱼影模型及自动瞄准模板。")
+            return False
         aim_suffix = "（优先金边）" if (aim_enabled and target_quality == "gold_priority") else ""
         aim_note = f" + 抛竿落点自动瞄准鱼影{aim_suffix}" if aim_enabled else ""
         eat_note = " + 零饥饿自动吃食物" if (auto_eat and food_vision.ready) else ""
@@ -189,8 +202,9 @@ class FishingAction(CustomAction):
             if (footprints_vision is not None and footprints_vision.ready)
             else ""
         )
+        hook_note = "咬钩立即单击" if patrol else "咬钩图标 + 红线防断线"
         runtime.log(
-            f"开始定点自动钓鱼（{stop_policy.startup_target_note()}，抛竿蓄力 {cast_hold:.2f}s{aim_note}，咬钩图标 + 红线防断线{eat_note}{fp_note}）……"
+            f"开始{title}（{stop_policy.startup_target_note()}，抛竿蓄力 {cast_hold:.2f}s{aim_note}，{hook_note}{eat_note}{fp_note}）……"
         )
         casts = 0
         catches = 0
@@ -221,23 +235,44 @@ class FishingAction(CustomAction):
         loop_steps = 0
         post_eat_hunger_grace_until = -1e9
 
+        unknown_quality = 0
+
+        def _quality_summary() -> str:
+            gold = stats_tracker.gold_rarity_catches
+            purple = stats_tracker.purple_catches
+            normal = max(0, catches - gold - purple - unknown_quality)
+            unknown = f"、未识别 {unknown_quality}" if unknown_quality else ""
+            return f"金色 {gold}、紫色 {purple}、普通 {normal}{unknown}"
+
         def _summary(ending: str) -> str:
             reason_tag = "" if ending == "已停止" else format_stop_reason_tag(stop_reason)
             eat_note_end = f"，自动进食 {eats} 次" if eats > 0 else ""
             fp_note_end = f"，顺手领足迹 {footprints_state.total_claimed} 项" if footprints_state.total_claimed > 0 else ""
             harvest_summary = format_harvest_summary(harvest_counts, catches, fish_rarity=stats_tracker.fish_rarity)
             harvest_note = f"；渔获统计：{harvest_summary}" if harvest_summary else ""
+            if patrol:
+                harvest_note = f"；{_quality_summary()}{harvest_note}"
             return (
-                f"定点自动钓鱼{ending}{reason_tag}：共抛竿 {casts} 次，完成收竿 {catches} 次"
+                f"{title}{ending}{reason_tag}：共抛竿 {casts} 次，完成收竿 {catches} 次"
                 f"{eat_note_end}{fp_note_end}{harvest_note}。"
             )
 
         try:
+            if patrol:
+                from .tree_chopping import _pitch_to_top_down
+
+                if not ensure_fishing_rod_equipped(runtime, adapter, vision):
+                    return False
+                _pitch_to_top_down(runtime, adapter)
+                runtime.log(f"{'闭环单向' if patrol.closed else '开放路线折返'}：自动转向水面，直路奔跑，自动进食{'开启' if auto_eat else '关闭'}。")
             while (
                 (casts < max_casts and loop_steps < max_loop_guards)
                 if stop_policy.uses_legacy_cast_cap
                 else (not runtime.stopped)
             ):
+                if patrol and stop_ctrl.timed_stop() == "no_catch_reached":
+                    stop_reason = stop_ctrl.no_catch_reason_label()
+                    break
                 loop_steps += 1
                 idx = casts + 1
                 if runtime.stopped:
@@ -246,7 +281,7 @@ class FishingAction(CustomAction):
                 reached_reason = stop_ctrl.check(catches)
                 if reached_reason is not None:
                     stop_reason = reached_reason
-                    runtime.log(f"已满足自定义停止条件（{reached_reason}），定点自动钓鱼安全收尾。")
+                    runtime.log(f"已满足自定义停止条件（{reached_reason}），{title}安全收尾。")
                     break
 
                 pre_frame = runtime.capture()
@@ -302,7 +337,7 @@ class FishingAction(CustomAction):
                         pre_frame = refreshed
 
                 # On first idle cast, auto-switch to fishing rod if another tool is equipped.
-                if casts == 0 and vision.tool_tab_ready and vision.is_tool_visible(pre_frame):
+                if casts == 0 and not patrol and vision.tool_tab_ready and vision.is_tool_visible(pre_frame):
                     if not ensure_fishing_rod_equipped(runtime, adapter, vision, frame=pre_frame):
                         return False
                     pre_frame = runtime.capture()
@@ -403,7 +438,7 @@ class FishingAction(CustomAction):
                     if already_cast:
                         retract_cast_and_wait(runtime, adapter, vision)
                     stop_reason = reached_reason
-                    runtime.log(f"已满足自定义停止条件（{reached_reason}），定点自动钓鱼安全收尾。")
+                    runtime.log(f"已满足自定义停止条件（{reached_reason}），{title}安全收尾。")
                     break
                 if already_cast:
                     if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=pre_frame, ignore_case=True) is not None:
@@ -434,6 +469,19 @@ class FishingAction(CustomAction):
                     casts += 1
                 else:
                     if aim_enabled:
+                        target = None
+                        if patrol:
+                            if not is_idle_hud(vision, pre_frame):
+                                patrol.lost += 1
+                                runtime.sleep(0.25)
+                            else:
+                                target = patrol.advance(runtime, adapter, pre_frame, catches)
+                            if patrol.lost >= 5:
+                                runtime.log("未找到连续的前向白线或游戏界面被遮挡，环线钓鱼停止。")
+                                return False
+                            if target is None:
+                                continue
+                            runtime.log(f"环线发现鱼影 ({target.cx:.0f}, {target.cy:.0f})，开始瞄准。")
                         used_coastal_detector = False
                         used_bazaar_detector = False
 
@@ -451,10 +499,11 @@ class FishingAction(CustomAction):
                             adapter,
                             coastal_vision,
                             vision,
-                            mode="stationary",
+                            mode="strict" if patrol else "stationary",
+                            initial_target=target,
                             fallback_hold_s=cast_hold,
                             target_quality=target_quality,
-                            fish_detector=_detect_stationary_fish,
+                            fish_detector=pond_fish if patrol else _detect_stationary_fish,
                             tracker=adaptive_tracker,
                             abort_check=stop_ctrl.make_duration_abort_check(),
                         )
@@ -464,6 +513,9 @@ class FishingAction(CustomAction):
                             stop_reason = stop_ctrl.duration_reason_label()
                             runtime.log(f"已满足自定义停止条件（{stop_reason}），已取消本次抛竿并安全收尾。")
                             break
+                        if patrol and aim_res.status == "cancelled":
+                            runtime.sleep(0.4)
+                            continue
                         if used_coastal_detector and aim_res.status != "stamina":
                             adapt_note = adaptive_tracker.record_aim_outcome(
                                 aim_res,
@@ -574,6 +626,8 @@ class FishingAction(CustomAction):
 
                 # ── Stage 2: Wait for golden hook bite icon ─────────────────────────
                 spot_hooks = _runtime_hooks()
+                if patrol and patrol.rapid:
+                    runtime.log(f"相近鱼影已连续失手 {patrol.misses} 次，逐帧检测咬钩。")
                 bite_res = wait_for_bite(
                     runtime,
                     adapter,
@@ -582,6 +636,8 @@ class FishingAction(CustomAction):
                     food_vision,
                     initial_frame=pre_frame,
                     bite_timeout=bite_timeout,
+                    quick_hook=patrol is not None,
+                    rapid_hook=bool(patrol and patrol.rapid),
                     duration_expired_fn=stop_ctrl.is_duration_reached,
                     network_guard=network_guard,
                     hooks=spot_hooks,
@@ -604,7 +660,7 @@ class FishingAction(CustomAction):
                 if isinstance(bite_res, BiteDurationReached):
                     stop_reason = stop_ctrl.duration_reason_label()
                     if bite_res.cast_cancelled:
-                        runtime.log(f"已满足自定义停止条件（{stop_reason}），定点自动钓鱼安全收尾。")
+                        runtime.log(f"已满足自定义停止条件（{stop_reason}），{title}安全收尾。")
                     else:
                         runtime.log(f"已满足自定义停止条件（{stop_reason}），正在收竿并安全收尾。")
                         retract_cast_and_wait(runtime, adapter, vision)
@@ -637,6 +693,8 @@ class FishingAction(CustomAction):
                     continue
 
                 if isinstance(bite_res, BiteCancelled):
+                    if patrol:
+                        patrol.missed()
                     _flush_cast_samples("cast_cancelled")
                     cast_cancels += 1
                     runtime.log(f"第 {idx} 竿状态回到主界面，准备下一竿。", detail=True)
@@ -644,6 +702,8 @@ class FishingAction(CustomAction):
                     continue
 
                 if isinstance(bite_res, (BiteTimeout, BiteEscaped)):
+                    if patrol:
+                        patrol.missed()
                     exhausted_recoveries = 0
                     bite_timeouts += 1
                     _flush_cast_samples("bite_timeout")
@@ -664,7 +724,8 @@ class FishingAction(CustomAction):
                 else:
                     bite_hit = bite_res.hit
                     runtime.log(
-                        f"第 {idx} 竿检测到咬钩图标（scale={bite_hit.scale:.2f}, cc={bite_hit.cc_score:.2f}, sq={bite_hit.sq_score:.2f}），按住左键收线。",
+                        f"第 {idx} 竿检测到咬钩图标（scale={bite_hit.scale:.2f}, cc={bite_hit.cc_score:.2f}, sq={bite_hit.sq_score:.2f}），"
+                        + ("已立即单击左键。" if patrol else "按住左键收线。"),
                         detail=True,
                     )
 
@@ -687,7 +748,8 @@ class FishingAction(CustomAction):
                             if coastal_vision.reticle_ready
                             else None
                         ),
-                        reel_timeout=reel_timeout,
+                        reel_timeout=min(reel_timeout, 12.0) if patrol else reel_timeout,
+                        hook_clicked=patrol is not None,
                         allow_background=not adapter.capture_requires_foreground,
                         dismiss_blocking_popup=dismiss_spot_overlay,
                         check_network_disconnect=make_reel_network_checker(
@@ -735,7 +797,16 @@ class FishingAction(CustomAction):
                         hooks=spot_hooks,
                     )
                     if isinstance(settled, CastCaught):
+                        if (patrol and not settled.stopped and not runtime.stopped
+                                and not settled.is_new and not settled.name and not settled.rarity
+                                and not any(score_catch_toast_frame(f) > 0 for f in toast_catch_frames)):
+                            patrol.missed()
+                            _flush_cast_samples("unconfirmed")
+                            runtime.log("未看到渔获提示或新图鉴，本竿暂不计数，重新确认鱼影。")
+                            continue
                         catches += 1
+                        if patrol:
+                            stop_ctrl.note_catch()
                         if record_harvest and settled.name:
                             harvest_counts[settled.name] += 1
                         if settled.is_new:
@@ -763,6 +834,12 @@ class FishingAction(CustomAction):
                             eats=eats,
                             timeouts=bite_timeouts + reel_failures,
                         )
+                        if patrol:
+                            if not lookup_species_rarity(settled.name) and not settled.rarity:
+                                unknown_quality += 1
+                            runtime.log(f"环线累计 {catches} 条：{_quality_summary()}。"
+                                        + (f"本次 {settled.name}，累计 {harvest_counts[settled.name]} 条。"
+                                           if settled.name else "本次鱼名未识别。"))
                         if settled.stopped or runtime.stopped:
                             stop_reason = "手动停止"
                             return False
@@ -785,7 +862,7 @@ class FishingAction(CustomAction):
                 reached_reason = stop_ctrl.check(catches)
                 if reached_reason is not None:
                     stop_reason = reached_reason
-                    runtime.log(f"已满足自定义停止条件（{reached_reason}），定点自动钓鱼安全收尾。")
+                    runtime.log(f"已满足自定义停止条件（{reached_reason}），{title}安全收尾。")
                     break
 
                 runtime.sleep(0.55 if (reel_outcome == "caught" and record_harvest) else 0.65)
@@ -821,6 +898,7 @@ class FishingAction(CustomAction):
                     "auto_aim": aim_enabled,
                     "target_quality": target_quality,
                     "gold_casts": gold_casts,
+                    **({"route": "pond_loop"} if patrol else {}),
                     **stop_ctrl.stats_meta(),
                 },
             )

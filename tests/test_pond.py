@@ -1,0 +1,230 @@
+import json
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from maapetit.agent.pond import next_heading, walk
+
+
+def mask(points):
+    image = np.zeros((720, 1280), np.uint8)
+    cv2.polylines(image, [np.array(points, np.int32)], False, 255, 12)
+    return image
+
+
+def test_follow_outgoing_line_not_hair():
+    image = mask([(640, 720), (640, 455), (710, 455), (710, 405), (820, 405)])
+    cv2.circle(image, (640, 330), 26, 255, -1)
+    heading = next_heading(image, (0, -1))
+    assert heading and heading[0] > 0.75
+
+
+@pytest.mark.parametrize("direction", [(0, 1), (0, -1), (1, 0), (-1, 0)])
+def test_preserve_heading(direction):
+    x, y = direction
+    image = mask([(640-500*x, 450-500*y), (640+500*x, 450+500*y)])
+    assert next_heading(image, direction) == pytest.approx(direction, abs=0.02)
+
+
+def test_bridge_only_when_line_resumes():
+    image = mask([(0, 450), (540, 450)])
+    assert next_heading(image, (1, 0)) is None
+    cv2.line(image, (950, 450), (1250, 450), 255, 12)
+    assert next_heading(image, (1, 0)) == (1, 0)
+
+
+def test_release_both_keys_on_stop():
+    from unittest.mock import Mock, patch
+    adapter = Mock()
+    adapter.bindings.get.side_effect = lambda name: name
+    adapter.wait.side_effect = InterruptedError
+    with patch("maapetit.agent.action.tree_chopping._release_binding") as release:
+        with pytest.raises(InterruptedError):
+            walk(adapter, (0.7, -0.7))
+        assert [call.args[1] for call in release.call_args_list] == ["forward", "right"]
+
+
+def test_task_registration():
+    root = Path(__file__).resolve().parents[1]
+    tasks = json.loads((root / "tasks/Fishing.json").read_text(encoding="utf8"))
+    task = next(t for t in tasks["task"] if t["name"] == "pond_loop")
+    pipeline = json.loads((root / "resource/pipeline/common.json").read_text(encoding="utf8"))
+    assert pipeline[task["entry"]]["custom_action_param"]["pond_loop"]
+    for name in task["option"]:
+        assert task["entry"] in str(tasks["option"][name])
+
+
+def test_reverse_after_confirmed_gap(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    image = mask([(0, 450), (640, 450)])
+    monkeypatch.setattr(pond, "detect_route_line", lambda frame: image)
+    monkeypatch.setattr(pond, "pond_fish", lambda frame: [])
+    move = Mock()
+    monkeypatch.setattr(pond, "walk", move)
+    patrol = pond.PondPatrol((1, 0), steps=10, closed=False)
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    rt, adapter = Mock(), Mock()
+    for _ in range(2):
+        patrol.advance(rt, adapter, frame, 0)
+    move.assert_not_called()
+    patrol.advance(rt, adapter, frame, 0)
+    assert patrol.heading[0] < -0.9
+    move.assert_called_once()
+
+def test_shaded_exit_below_tree():
+    from maapetit.agent.pond import lower_exit
+
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    assert lower_exit(frame) is None
+    frame[664:, 608:625] = (165, 135, 97)
+    direction = lower_exit(frame)
+    assert direction and direction[1] > 0.95 and direction[0] < 0
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+def test_turn_to_water_and_keep_travel_direction(side):
+    from maapetit.agent.pond import rotate_heading, water_turn
+
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[150:640, 720:1080] = (93, 68, 16)
+    if side < 0:
+        frame = cv2.flip(frame, 1)
+    turn = water_turn(frame, (0, -1))
+    assert turn == side * 90
+    assert rotate_heading((0, -1), turn) == pytest.approx((-side, 0), abs=0.001)
+    assert water_turn(frame, (0, 1)) == turn
+
+
+def test_run_stops_before_releasing_travel_key():
+    from unittest.mock import Mock, patch
+
+    adapter = Mock()
+    adapter.bindings.get.side_effect = lambda name: name
+    with patch("maapetit.agent.action.tree_chopping._release_binding") as release:
+        walk(adapter, (1, 0), run=True)
+        assert [c.args[0] for c in adapter._down.call_args_list] == ["right", "sprint"]
+        assert [c.args[1] for c in release.call_args_list] == ["sprint", "right"]
+
+
+def test_quick_hook_clicks_before_other_checks():
+    from unittest.mock import Mock
+    from maapetit.agent.fishing_shared import BiteDetected, wait_for_bite
+
+    runtime = Mock(stopped=False)
+    adapter, vision, detector = Mock(), Mock(), Mock()
+    result = wait_for_bite(runtime, adapter, vision, detector, Mock(),
+                           initial_frame=None, bite_timeout=8, quick_hook=True)
+    assert isinstance(result, BiteDetected)
+    adapter.click_mouse.assert_called_once_with(0, seconds=0.035)
+    detector.detect.assert_not_called()
+    runtime.sleep.assert_not_called()
+
+
+def test_closed_route_never_reverses_at_cover(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    image = mask([(0, 450), (640, 450)])
+    monkeypatch.setattr(pond, "detect_route_line", lambda frame: image)
+    move = Mock()
+    monkeypatch.setattr(pond, "walk", move)
+    patrol = pond.PondPatrol((1, 0), steps=10)
+    runtime, adapter = Mock(), Mock()
+    for i in range(11):
+        frame = np.full((720, 1280, 3), 80*(i % 2), np.uint8)
+        patrol.advance(runtime, adapter, frame, 0)
+    assert move.call_count == 6
+    assert all(c.args[1] == (1, 0) for c in move.call_args_list)
+    assert patrol.lost == 5
+
+
+def test_start_with_both_exits_below_feet(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    image = mask([(0, 505), (1280, 505)])
+    monkeypatch.setattr(pond, "detect_route_line", lambda frame: image)
+    monkeypatch.setattr(pond, "pond_fish", lambda frame: [])
+    monkeypatch.setattr(pond, "walk", Mock())
+    patrol = pond.PondPatrol()
+    patrol.advance(Mock(), Mock(), np.zeros((720, 1280, 3), np.uint8), 0)
+    assert patrol.steps == 1
+    assert patrol.heading[0] > 0.7
+
+
+def test_shaded_cyan_ridge_needs_soil():
+    from maapetit.agent.pond import shaded_rail
+
+    hsv = np.zeros((720, 1280, 3), np.uint8)
+    hsv[:] = (65, 210, 130)
+    hsv[445:545, :] = (10, 68, 60)
+    hsv[488:501, :] = (95, 124, 154)
+    frame = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    result = next_heading(shaded_rail(frame), (1, 0))
+    assert result and result[0] > 0.8
+    hsv[445:545, :] = (95, 124, 154)
+    assert next_heading(shaded_rail(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)), (1, 0)) is None
+
+
+def test_second_miss_enables_retry_only_for_nearby_similar_fish():
+    from maapetit.agent.pond import PondPatrol, FishShadow
+    from dataclasses import replace
+
+    fish = FishShadow(680, 300, 850, 0.9, (650, 270, 50, 50), 160)
+    patrol = PondPatrol(target=fish)
+    patrol.missed()
+    assert not patrol.rapid
+    patrol.missed()
+    assert patrol.rapid
+    assert patrol.matches(replace(fish, cx=701))
+    assert not patrol.matches(replace(fish, cx=900))
+    assert not patrol.matches(replace(fish, is_gold=True))
+    patrol.reset_target()
+    assert not patrol.rapid
+
+
+def test_single_frame_strike_on_retry():
+    from unittest.mock import Mock
+    from maapetit.agent.fishing_shared import BiteDetected, wait_for_bite
+
+    runtime = Mock(stopped=False)
+    adapter, vision, detector, food = Mock(), Mock(), Mock(), Mock()
+    detector.detect.return_value = None
+    from maapetit.agent.fishing_vision import FishingVision
+    from pathlib import Path
+
+    vision = FishingVision()
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    icon = cv2.imread(str(Path(__file__).resolve().parents[1] / "resource/image/fishing/bite_icon.png"))
+    pulse = frame.copy()
+    h, w = icon.shape[:2]
+    pulse[180:180+h, 610:610+w] = icon
+    runtime.capture.side_effect = [frame, frame, pulse, frame]
+    result = wait_for_bite(runtime, adapter, vision, detector, food, initial_frame=None,
+                           bite_timeout=8, quick_hook=True, rapid_hook=True)
+    assert isinstance(result, BiteDetected)
+    assert runtime.capture.call_count == 3
+    adapter.click_mouse.assert_called_once_with(0, seconds=0.035)
+    runtime.sleep.assert_not_called()
+
+
+def test_rapid_scan_with_many_moving_highlights():
+    from maapetit.agent.fishing_shared import _RapidBiteScan
+    from maapetit.agent.fishing_vision import FishingVision
+
+    vision = FishingVision()
+    scan = _RapidBiteScan()
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    assert scan.detect(vision, frame, 0.0) is None
+    for x in range(100, 1150, 30):
+        frame[300:306, x:x+6] = (90, 205, 243)
+    assert scan.detect(vision, frame, 0.05) is None
+    for scale, icon in vision._bite_templates:
+        pulse = frame.copy()
+        h, w = icon.shape[:2]
+        pulse[180:180+h, 610:610+w] = icon
+        assert scan.detect(vision, pulse, 0.1) is not None, scale

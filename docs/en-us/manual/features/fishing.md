@@ -1,6 +1,16 @@
 # Auto-Fishing
 
-MaaPetit includes three dedicated auto-fishing tasks, each preconfigured as its own top preset tab so you can match shoreline geometry, water color, and camera behavior to your location.
+Use the preset tabs for coastal, canal and stationary fishing. For constructed ponds, add **Fish farm · Loop fishing** from the task picker.
+
+## Fish farm loop fishing
+
+Stand on a continuous white line on a dirt path beside the ponds. Avoid forks. Zoom out, look down and point the route toward the top of the screen. Keep the game in the foreground.
+
+The task equips the rod, tilts the camera down and turns toward the water. The character runs on straight sections, slows at bends and faces confirmed fish before casting. The orange bite icon triggers a single click. Closed loop mode keeps moving in one direction through cover for up to six steps before stopping. Select Open path to turn back at confirmed gaps. By default there is no catch limit and the task stops after ten minutes without a catch. Auto-eating is enabled by default. Place food in the Z slot to restore hunger at zero.
+
+Dim lines are checked against the surrounding soil and local brightness. Two misses on a similar nearby shadow trigger faster bite detection for up to two more casts. Catching a fish, switching targets or moving resets the sampling rate.
+
+The log reports species counts and totals for gold, purple, normal and unidentified catches. History uses the stationary fishing category.
 
 ![Coastal Patrol Auto-Fishing preset and options](../../../images/fishing-coastal.png)
 

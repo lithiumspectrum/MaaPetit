@@ -194,6 +194,19 @@
     },
     "timeout": 180000
   },
+  "MaaPetit_Pond": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.fishing",
+    "custom_action_param": {
+      "pond_loop": true,
+      "route_mode": "closed",
+      "max_catches": 0,
+      "no_catch_stop_minutes": 10,
+      "auto_eat": true
+    },
+    "timeout": 1800000
+  },
   "MaaPetit_Fishing": {
     "recognition": "DirectHit",
     "action": "Custom",

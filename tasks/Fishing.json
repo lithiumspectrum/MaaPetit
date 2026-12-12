@@ -313,6 +313,130 @@
         }
       ]
     },
+    "Pond_RouteMode": {
+      "type": "select",
+      "label": "$option.Pond_RouteMode.label",
+      "description": "$option.Pond_RouteMode.description",
+      "default_case": "closed",
+      "cases": [
+        {
+          "name": "closed",
+          "label": "$option.Pond_RouteMode.case.closed",
+          "pipeline_override": {
+            "MaaPetit_Pond": {"custom_action_param": {"route_mode": "closed"}}
+          }
+        },
+        {
+          "name": "open",
+          "label": "$option.Pond_RouteMode.case.open",
+          "pipeline_override": {
+            "MaaPetit_Pond": {"custom_action_param": {"route_mode": "open"}}
+          }
+        }
+      ]
+    },
+    "Pond_MaxCatches": {
+      "type": "select",
+      "label": "$option.CoastalFishing_MaxCatches.label",
+      "description": "$option.Pond_MaxCatches.description",
+      "default_case": "unlimited",
+      "cases": [
+        {
+          "name": "unlimited",
+          "label": "$option.CoastalFishing_MaxCatches.case.unlimited",
+          "pipeline_override": {
+            "MaaPetit_Pond": {
+              "custom_action_param": {
+                "max_catches": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "20",
+          "label": "$option.Fishing_Catches.case.20",
+          "pipeline_override": {
+            "MaaPetit_Pond": {
+              "custom_action_param": {
+                "max_catches": 20
+              }
+            }
+          }
+        },
+        {
+          "name": "50",
+          "label": "$option.Fishing_Catches.case.50",
+          "pipeline_override": {
+            "MaaPetit_Pond": {
+              "custom_action_param": {
+                "max_catches": 50
+              }
+            }
+          }
+        },
+        {
+          "name": "100",
+          "label": "$option.Fishing_Catches.case.100",
+          "pipeline_override": {
+            "MaaPetit_Pond": {
+              "custom_action_param": {
+                "max_catches": 100
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Pond_NoCatchStop": {
+      "type": "input",
+      "label": "$option.CoastalFishing_NoCatchStop.label",
+      "description": "$option.Pond_NoCatchStop.description",
+      "inputs": [
+        {
+          "name": "minutes",
+          "label": "$option.CoastalFishing_NoCatchStop.input.minutes.label",
+          "default": "10",
+          "pipeline_type": "int",
+          "verify": "^(?:0|[1-9][0-9]{0,2})$",
+          "pattern_msg": "$option.CoastalFishing_NoCatchStop.input.minutes.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_Pond": {
+          "custom_action_param": {"no_catch_stop_minutes": "{minutes}"}
+        }
+      }
+    },
+    "Pond_AutoEat": {
+      "type": "switch",
+      "label": "$option.Fishing_AutoEat.label",
+      "description": "$option.CoastalFishing_AutoEat.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_Pond": {
+              "custom_action_param": {
+                "auto_eat": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_Pond": {
+              "custom_action_param": {
+                "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "CoastalFishing_MaxCatches": {
       "type": "select",
       "label": "$option.CoastalFishing_MaxCatches.label",
@@ -1119,6 +1243,16 @@
     }
   },
   "task": [
+    {
+      "name": "pond_loop",
+      "label": "$task.pond_loop.label",
+      "description": "$task.pond_loop.description",
+      "group": ["periodic"],
+      "default_check": false,
+      "entry": "MaaPetit_Pond",
+      "controller": ["petit_windows", "petit_linux_gamescope", "petit_linux_portal"],
+      "option": ["Pond_RouteMode", "Pond_MaxCatches", "Pond_NoCatchStop", "Pond_AutoEat"]
+    },
     {
       "name": "fishing_spot",
       "label": "$task.fishing_spot.label",

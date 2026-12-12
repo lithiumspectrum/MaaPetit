@@ -1547,7 +1547,7 @@ class FishingVision:
             score = float(max_val)
             if score > best_val:
                 best_val = score
-                best_center = (rx + int(max_loc[0]) + tw // 2, ry + int(max_loc[1]) + th // 2)
+                best_center = (int(rx + max_loc[0] + tw // 2), int(ry + max_loc[1] + th // 2))
         if best_center is None or best_val < WHEEL_ROD_CC_THRESHOLD:
             return None
         return best_center
@@ -1660,7 +1660,7 @@ class FishingVision:
         candidates = sorted(
             (
                 (math.hypot(int(item[0][2]) - int(item[0][0]), int(item[0][3]) - int(item[0][1])), tuple(int(v) for v in item[0]))
-                for item in lines
+                for item in lines.reshape(-1, 1, 4)  # OpenCV 4/5 differ in singleton dimensions.
             ),
             reverse=True,
         )
@@ -1781,7 +1781,7 @@ class FishingVision:
             active_bins = int(np.sum(counts >= min_bin_px))
             if active_bins < min_active_bins:
                 continue
-            return global_seg
+            return int(global_seg[0]), int(global_seg[1]), int(global_seg[2]), int(global_seg[3])
         return None
 
 
@@ -2011,6 +2011,7 @@ def run_reel_loop(
     detect_dialogue: Callable[[Frame], DialogueHit | None] | None = None,
     detect_reticle: Callable[[Frame], CastReticle | None] | None = None,
     reel_timeout: float = 45.0,
+    hook_clicked: bool = False,
     allow_background: bool = True,
     initial_lift_s: float = INITIAL_LIFT_HOLD_S,
     red_tap_interval: float = RED_TAP_INTERVAL_S,
@@ -2219,7 +2220,7 @@ def run_reel_loop(
         return True
 
     try:
-        if not _can_drive() or not _hold(True):
+        if not _can_drive() or (not hook_clicked and not _hold(True)):
             return ReelResult(outcome="focus_lost", red_events=0, used_background=used_background)
 
         while now_fn() < reel_deadline:
@@ -2300,6 +2301,11 @@ def run_reel_loop(
                         break
                 else:
                     tab_visible_streak = 0
+
+            if hook_clicked:
+                # Freshwater hook was clicked in wait_for_bite. Only observe settlement.
+                sleep_fn(0.045)
+                continue
 
             # Priority 2.5: Blocking social/guide modal occluding the water during reeling.
             # Note: the game hides both the idle Tab badge and active cast-rod icon during

@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+import cv2
 from typing import TYPE_CHECKING, Protocol, TypeVar, assert_never, cast
 
 from maapetit.agent import debug_hud, fishing_vision as _fv, food_vision as _food_v
@@ -633,6 +635,49 @@ BiteWaitOutcome = (
 )
 
 
+class _RapidBiteScan:
+    """Ignore stationary golden HUD elements between periodic full checks."""
+
+    def __init__(self) -> None:
+        self.background: Frame | None = None
+        self.refresh_at = 0.0
+
+    def detect(self, vision: FishingVision, frame: Frame, now: float) -> BiteHit | None:
+        x, y, w, h = _fv.BITE_SEARCH_ROI
+        crop = frame[y:y+h, x:x+w]
+        small = cv2.resize(crop, (w//2, h//2), interpolation=cv2.INTER_AREA)
+        # Keep a fixed reference for several frames so a fading-in icon
+        # continues to be checked until it is sharp enough to match.
+        if self.background is None or now >= self.refresh_at:
+            self.background = small
+            self.refresh_at = now + 0.25
+            return vision.detect_bite(frame)
+        # A 21x22 icon occupies about 10x11 pixels here. Rank compact
+        # patches of newly visible gold, even amid animated UI and foliage.
+        blue, green, red = cv2.split(small)
+        gold = cv2.inRange(small, (0, 145, 195), (195, 255, 255))
+        gold[cv2.subtract(red, blue) < 60] = 0
+        gold[cv2.subtract(green, blue) < 30] = 0
+        delta = cv2.absdiff(small, self.background)
+        unchanged = cv2.inRange(delta, (0, 0, 0), (22, 22, 22))
+        changed = cv2.subtract(gold, unchanged)
+        if cv2.countNonZero(changed) < 4:
+            return None
+        density = cv2.blur(changed, (10, 10))
+        # Bound work between full checks. Keep the original template thresholds.
+        for _ in range(3):
+            _, peak, _, (px, py) = cv2.minMaxLoc(density)
+            if peak < 10:
+                break
+            density[max(0, py-10):py+11, max(0, px-10):px+11] = 0
+            cx, cy = 2*px, 2*py
+            x0, y0 = max(0, cx-24), max(0, cy-24)
+            hit = vision._match_bite_in_crop(crop[y0:cy+24, x0:cx+24], x+x0, y+y0, None)
+            if hit is not None:
+                return hit
+        return None
+
+
 def wait_for_bite(
     runtime: Runtime,
     adapter: ForegroundInput,
@@ -642,6 +687,8 @@ def wait_for_bite(
     *,
     initial_frame: Frame | None,
     bite_timeout: float,
+    quick_hook: bool = False,
+    rapid_hook: bool = False,
     duration_expired_fn: Callable[[], bool] = _never_expired,
     network_guard: NetworkReconnectGuard | None = None,
     check_escape: Callable[[Frame, float, float], bool] = _never_escaped,
@@ -651,6 +698,8 @@ def wait_for_bite(
     """Wait for the golden hook bite icon while monitoring popups, network disconnects, and escape."""
     bite_deadline = task_time.monotonic() + bite_timeout
     bite_start = task_time.monotonic()
+    scan = _RapidBiteScan() if quick_hook and rapid_hook else None
+    next_aux_check = bite_start
     tab_return_streak = occluded_hud_streak = 0
     last_popup_check_at = last_net_check_at = bite_start
     frame = initial_frame
@@ -677,6 +726,22 @@ def wait_for_bite(
             return BiteStopped() if runtime.stopped else BiteDurationReached(frame=frame)
         frame = runtime.capture()
         now_b = task_time.monotonic()
+        # Prioritise the short freshwater strike window over logging and OCR.
+        hit = None
+        if scan is not None:
+            hit = scan.detect(vision, frame, now_b)
+        elif quick_hook:
+            hit = vision.detect_bite(frame)
+        if hit is not None:
+            if runtime.stopped or not adapter.click_mouse(0, seconds=0.035):
+                return BiteStopped()
+            return BiteDetected(hit=hit, frame=frame)
+        # Strike detection runs on every captured frame. Limit heavier HUD checks
+        # during retries so they cannot occupy every inter-frame interval.
+        if quick_hook and rapid_hook:
+            if now_b < next_aux_check:
+                continue
+            next_aux_check = now_b + 0.080
         if network_guard is not None and (now_b - last_net_check_at) >= 1.0:
             last_net_check_at = now_b
             net_res = check_network_guard(
@@ -687,7 +752,7 @@ def wait_for_bite(
             if early_net is not None:
                 return early_net
 
-        hit = vision.detect_bite(frame)
+        hit = None if quick_hook else vision.detect_bite(frame)
         if hit is not None:
             if debug_hud.is_active():
                 cc_v = float(getattr(hit, "cc_score", 0.0) or 0.0)
@@ -806,7 +871,8 @@ def wait_for_bite(
                     "hit": False,
                 },
             )
-        runtime.sleep(0.06)
+        if not (quick_hook and rapid_hook):
+            runtime.sleep(0.008 if quick_hook else 0.06)
 
     if runtime.stopped:
         return BiteStopped()
