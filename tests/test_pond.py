@@ -356,3 +356,59 @@ def test_sunlit_water_but_not_yellow_green_bank():
     assert water_turn(frame, (0, 1)) == 90
     frame[150:640, 760:1080] = (48, 130, 74)
     assert water_turn(frame, (0, 1)) == 0
+
+
+@pytest.mark.parametrize("bank,cx,dx", [("left", 300, -260), ("right", 980, 260), ("down", 640, 0)])
+def test_missing_reticle_pulls_to_current_bank_and_stops_at_red(bank, cx, dx):
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+    from maapetit.agent import coastal_vision as cv, fishing_vision as fv
+    from maapetit.agent.pond import cancel_bank
+
+    frame = np.full((720, 1280, 3), (93, 68, 16), np.uint8)
+    frame[510:660, cx-100:cx+100] = (52, 140, 77)
+    assert cancel_bank(frame) == bank
+    rt = Mock(stopped=False, capture_vertical_scale=1.0)
+    rt.capture.return_value = frame
+    rt.find_text.return_value = None
+    red = cv.CastReticle("red", cx, 570, .2, .65, 0, 500)
+    vision = SimpleNamespace(tool_tab_ready=True, rod_action_ready=False, is_tool_visible=lambda f: True)
+    with (
+        patch.object(cv, "detect_runtime_reticle", side_effect=[None] * 6 + [red]),
+        patch("maapetit.agent.navigation.controller.relative_camera", return_value=True) as move,
+        patch.object(fv, "set_left_hold", return_value=True) as hold,
+    ):
+        result = cv.aim_and_cast_reticle(
+            rt, Mock(), Mock(), vision, mode="strict", cancel_direction=cancel_bank,
+            verify_fish_before_release=True,
+        )
+    assert result.status == "cancelled" and result.cancel_reason == "no_reticle"
+    assert move.call_count == 1 and move.call_args.args[1] == dx
+    assert [c.args[1] for c in hold.call_args_list] == [True, False]
+
+
+def test_missing_reticle_reorients_once_then_reacquires(monkeypatch):
+    from unittest.mock import Mock, patch
+    from maapetit.agent import pond
+
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[150:640, 720:1080] = (93, 68, 16)
+    fish = pond.FishShadow(850, 350, 800, .90, (830, 340, 40, 20), 222, False, "ai_fish")
+    patrol = pond.PondPatrol(steps=8, last_camera=8, attempts=1, target=fish)
+    monkeypatch.setattr(patrol, "read_line", lambda f: (frame[:, :, 0], patrol.heading, False))
+    monkeypatch.setattr(pond, "pond_fish", lambda f: [fish])
+    rt, adapter = Mock(stopped=False), Mock()
+    rt.capture.return_value = frame
+    patrol.aim_cancelled("timeout")
+    assert not patrol.retry_view
+    patrol.aim_cancelled("no_reticle")
+    with patch("maapetit.agent.action.tree_chopping_line_route._drag_yaw") as drag, patch.object(pond, "walk") as walk:
+        assert patrol.advance(rt, adapter, frame, 0) is None
+        assert drag.call_count == 1 and drag.call_args.args[2] > 0
+        assert patrol.target is None and patrol.attempts == 1
+        walk.assert_not_called()
+        assert patrol.advance(rt, adapter, frame, 0) == fish
+        assert walk.call_args.kwargs["face_only"]
+        patrol.aim_cancelled("no_reticle")
+        assert not patrol.retry_view
+        assert patrol.attempts == 2

@@ -149,9 +149,7 @@ def next_heading(mask: Frame, previous: Vector) -> Vector | None:
     return None
 
 
-def water_turn(frame: Frame, direction: Vector, sighting: FishShadow | None = None) -> float:
-    """Measure blue and green water on both sides of the rail, including behind the avatar."""
-    sample = frame[90:710:5, 190:1090:5]
+def _water_mask(sample: Frame) -> Frame:
     hsv = cv2.cvtColor(sample, cv2.COLOR_BGR2HSV)
     blue = cv2.inRange(hsv, (83, 68, 32), (121, 255, 255))
     # Sunlit pond water can shift to H=65. Require a cyan component to
@@ -159,7 +157,30 @@ def water_turn(frame: Frame, direction: Vector, sighting: FishShadow | None = No
     green = cv2.inRange(hsv, (65, 60, 32), (82, 255, 205))
     b, g, r = cv2.split(sample)
     green[(cv2.subtract(b, r) < 8) | (cv2.subtract(g, b) > 62)] = 0
-    yy, xx = np.nonzero(cv2.bitwise_or(blue, green))
+    return cv2.bitwise_or(blue, green)
+
+
+def cancel_bank(frame: Frame) -> str:
+    """Choose a dry lane in the current casting view, away from the HUD and avatar."""
+    scores = {}
+    for lane, cx in (("down", 640), ("left", 300), ("right", 980)):
+        patch = frame[520:650:3, cx-90:cx+90:3]
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        # Dirt, sand and grass. Shadowed or unknown pixels alone are not evidence of land.
+        ground = cv2.inRange(hsv, (5, 28, 32), (79, 255, 255))
+        water = _water_mask(patch)
+        ground[water != 0] = 0
+        scores[lane] = (cv2.countNonZero(ground) - cv2.countNonZero(water)) / ground.size
+    best = max(scores, key=lambda lane: scores[lane])
+    if scores[best] < 0.25 or scores["down"] >= scores[best] - 0.12:
+        return "down"
+    return best
+
+
+def water_turn(frame: Frame, direction: Vector, sighting: FishShadow | None = None) -> float:
+    """Measure blue and green water on both sides of the rail, including behind the avatar."""
+    sample = frame[90:710:5, 190:1090:5]
+    yy, xx = np.nonzero(_water_mask(sample))
     dx, dy = (xx*5 - 450)/1.22, yy*5 - 360
     u, v = direction
     along = dx*u + dy*v
@@ -261,6 +282,8 @@ class PondPatrol:
     probes: int = 0
     last_turn: int = -10
     last_camera: int = -10
+    retry_view: bool = False
+    last_reaim_step: int = -1
     straight: int = 0
     misses: int = 0
     target: FishShadow | None = None
@@ -298,6 +321,22 @@ class PondPatrol:
         return (prev is not None and prev.is_gold == fish.is_gold
                 and hypot(fish.cx-prev.cx, fish.cy-prev.cy) <= 110
                 and 0.45 <= fish.area_px / max(1, prev.area_px) <= 2.2)
+
+    def aim_cancelled(self, reason: str | None) -> None:
+        if reason == "no_reticle" and self.last_reaim_step != self.steps:
+            self.retry_view = True
+
+    def turn_camera(self, runtime, adapter, direction: Vector, angle: float) -> None:
+        from .action.tree_chopping import YAW_PX_PER_DEG, YAW_CAMERA_SETTLE_S
+        from .action.tree_chopping_line_route import _drag_yaw
+
+        runtime.log(f"水面在{'右' if angle > 0 else '左'}侧，镜头转动 {abs(angle):.0f}°。")
+        _drag_yaw(runtime, adapter, round(angle * YAW_PX_PER_DEG))
+        runtime.sleep(YAW_CAMERA_SETTLE_S)
+        self.reset_target()
+        self.last_camera = self.steps
+        self.heading = rotate_heading(direction, angle)
+        self.straight = 0
 
     def advance(self, runtime, adapter, frame: Frame, catches: int) -> FishShadow | None:
         scene = cv2.resize(frame[140:640, 240:1040], (100, 64))
@@ -363,6 +402,22 @@ class PondPatrol:
             self.attempts = 0
         # Check reachable fish before rotating away, including short gaps under trees.
         seen = pond_fish(frame)
+        if self.retry_view:
+            self.retry_view = False
+            self.last_reaim_step = self.steps
+            # The camera may have shifted after releasing the rod. Reacquire
+            # before aiming again; never reuse coordinates across a yaw move.
+            retry = min((f for f in seen if self.matches(f)), key=lambda f: f.dist_to_player, default=None)
+            angle = water_turn(frame, direction, retry)
+            if not angle and retry is not None:
+                x, y = PLAYER_TILE_CENTER_XY
+                bearing = degrees(atan2((retry.cx - x) / 1.22, y - retry.cy))
+                if 18 < abs(bearing) <= 115:
+                    angle = max(-75.0, min(75.0, bearing))
+            runtime.log("未找到抛竿落点，重新检查水面和人物朝向。", detail=True)
+            if angle:
+                self.turn_camera(runtime, adapter, direction, angle)
+                return None
         approaching = [f for f in seen if fish_offset(f, direction)[0] > 0]
         nearest = min(approaching or seen, key=lambda f: f.dist_to_player, default=None)
         slow = any(f.dist_to_player <= 470 for f in approaching)
@@ -415,17 +470,8 @@ class PondPatrol:
         if self.steps - self.last_camera >= 4 and not self.probes:
             angle = water_turn(frame, direction, nearest)
             if angle:
-                from .action.tree_chopping import YAW_PX_PER_DEG, YAW_CAMERA_SETTLE_S
-                from .action.tree_chopping_line_route import _drag_yaw
-
-                runtime.log(f"水面在{'右' if angle > 0 else '左'}侧，镜头转动 {abs(angle):.0f}°。")
-                _drag_yaw(runtime, adapter, round(angle * YAW_PX_PER_DEG))
-                runtime.sleep(YAW_CAMERA_SETTLE_S)
-                self.reset_target()
+                self.turn_camera(runtime, adapter, direction, angle)
                 self.attempts = 0
-                self.last_camera = self.steps
-                self.heading = rotate_heading(direction, angle)
-                self.straight = 0
                 return None
         self.reset_target()
         stable = direction[0]*self.heading[0] + direction[1]*self.heading[1] > 0.985

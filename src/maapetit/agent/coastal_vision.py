@@ -4198,7 +4198,7 @@ def _execute_cancel_pull(
     detect_reticle: Callable[[Frame, tuple[int, int] | None], CastReticle | None],
     move_fn: Callable[..., object],
     ocean_side: str | None,
-    cancel_direction: str | None,
+    cancel_direction: str | Callable[[Frame], str] | None,
     verify_fish_before_release: bool,
     quality_policy: str,
     track_coastal_target: bool,
@@ -4245,12 +4245,20 @@ def _execute_cancel_pull(
             clear_source = True
         return (True, clear_source)
 
-    if exit_state.abort_triggered and evidence.last_ret is not None and evidence.last_ret.state == "red":
+    if (
+        (exit_state.abort_triggered or callable(cancel_direction))
+        and evidence.last_ret is not None
+        and evidence.last_ret.state == "red"
+    ):
         return _ReleaseCancelled(reason=reason, on_red=True, target=target)
 
     # Drag reticle onto dry land (`red`) before release so unreachable casts cancel cleanly.
     # Pull both shoreward and back toward the player's feet so curved beaches & wading
     # positions reach dry land reliably within max cast radius.
+    if cancel_direction is not None and not isinstance(cancel_direction, str):
+        cancel_direction = cancel_direction(evidence.last_frame)
+        lane = {"down": "正下", "left": "左下", "right": "右下"}[cancel_direction]
+        runtime.log(f"取消瞄准，向{lane}方回拉并检查红圈。", detail=True)
     if cancel_direction == "down":
         for cancel_dx, cancel_dy in [(0, 240)] * 5:
             if runtime.stopped:
@@ -4279,7 +4287,10 @@ def _execute_cancel_pull(
                 return _ReleaseCancelled(reason=reason, on_red=True, target=target)
         return _ReleaseCancelled(reason=reason, on_red=False, target=target)
 
-    land_dir = 1 if ocean_side == "left" else -1
+    if cancel_direction in ("left", "right"):
+        land_dir = 1 if cancel_direction == "right" else -1
+    else:
+        land_dir = 1 if ocean_side == "left" else -1
     # Choose mirrored points well onto dry sand while staying clear of the tool and chat HUD.
     land_tx = 640 + land_dir * 340
     r_hint = evidence.last_ret
@@ -4722,7 +4733,7 @@ def aim_and_cast_reticle(
     timeout_s: float = 4.5,
     target_quality: str = "all",
     fish_detector: Callable[[Frame], list[FishShadow]] | None = None,
-    cancel_direction: str | None = None,
+    cancel_direction: str | Callable[[Frame], str] | None = None,
     tracker: CoastalAdaptiveTracker | None = None,
     abort_check: Callable[[Frame, CastReticle | None], str | None] | None = None,
     verify_fish_before_release: bool = False,
@@ -5102,6 +5113,8 @@ def aim_and_cast_reticle(
     if isinstance(plan, _ReleaseStopped) or runtime.stopped:
         return AimResult("stopped", evidence.last_frame, evidence.drop_xy)
     if isinstance(plan, _ReleaseCancelled):
+        if callable(cancel_direction):
+            runtime.log("取消瞄准时已确认红圈。" if plan.on_red else "未确认红圈，检查是否需要收回鱼线。", detail=True)
         return _settle_cancelled_release(
             plan,
             runtime=runtime,

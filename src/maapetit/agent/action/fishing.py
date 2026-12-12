@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import assert_never
 
 from maapetit.agent.coastal_ai import get_fish_detector
-from maapetit.agent.pond import PondPatrol, pond_fish, prepare_pitch
+from maapetit.agent.pond import PondPatrol, cancel_bank, pond_fish, prepare_pitch
 from maapetit.agent.tree_chopping_line import parse_sun_hours
 from maapetit.agent.fish_rarity import lookup_species_rarity
 from maa.custom_action import CustomAction
@@ -510,6 +510,7 @@ class FishingAction(CustomAction):
                             target_quality=target_quality,
                             fish_detector=pond_fish if patrol else _detect_stationary_fish,
                             direct_first_move=flick_cast,
+                            cancel_direction=cancel_bank if patrol else None,
                             verify_fish_before_release=patrol is not None,
                             predictive_lead=patrol is None,
                             tracker=adaptive_tracker,
@@ -522,6 +523,7 @@ class FishingAction(CustomAction):
                             runtime.log(f"已满足自定义停止条件（{stop_reason}），已取消本次抛竿并安全收尾。")
                             break
                         if patrol and aim_res.status == "cancelled":
+                            patrol.aim_cancelled(aim_res.cancel_reason)
                             runtime.sleep(0.4)
                             continue
                         if used_coastal_detector and aim_res.status != "stamina":
