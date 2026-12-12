@@ -50,8 +50,25 @@ def pond_fish(frame: Frame) -> list[FishShadow]:
     return [
         FishShadow(h.cx, h.cy, h.area_px, h.confidence, h.box, h.dist_to_player,
                    h.is_gold, "ai_gold" if h.is_gold else "ai_fish")
-        for h in hits if 65 <= h.dist_to_player <= 310
+        for h in hits if 65 <= h.dist_to_player <= 610
     ]
+
+
+def fish_offset(fish: FishShadow, direction: Vector) -> Vector:
+    """Distance along the path and signed distance across it, in ground-plane pixels."""
+    x, y = PLAYER_TILE_CENTER_XY
+    dx, dy = (fish.cx - x) / 1.22, fish.cy - y
+    u, v = direction
+    return dx*u + dy*v, dy*u - dx*v
+
+
+def ready_to_cast(fish: FishShadow, direction: Vector) -> bool:
+    # Keep the old close range. At the nearest point on a bend a lateral fish
+    # may never cross that radius, so let the strict reticle verify the cast.
+    along, across = fish_offset(fish, direction)
+    return fish.dist_to_player <= 310 or (
+        fish.peak_contrast >= 0.60 and abs(along) <= 95 and abs(across) <= 375
+    )
 
 
 def shaded_rail(frame: Frame) -> Frame:
@@ -132,16 +149,16 @@ def next_heading(mask: Frame, previous: Vector) -> Vector | None:
     return None
 
 
-def water_turn(frame: Frame, direction: Vector) -> float:
+def water_turn(frame: Frame, direction: Vector, sighting: FishShadow | None = None) -> float:
     """Measure blue and green water on both sides of the rail, including behind the avatar."""
     sample = frame[90:710:5, 190:1090:5]
     hsv = cv2.cvtColor(sample, cv2.COLOR_BGR2HSV)
     blue = cv2.inRange(hsv, (83, 68, 32), (121, 255, 255))
-    # Dawn pond water can shift to H=73. Require a cyan component to
+    # Sunlit pond water can shift to H=65. Require a cyan component to
     # distinguish it from grass and the green banks under the same light.
-    green = cv2.inRange(hsv, (69, 65, 32), (82, 255, 205))
+    green = cv2.inRange(hsv, (65, 60, 32), (82, 255, 205))
     b, g, r = cv2.split(sample)
-    green[(cv2.subtract(b, r) < 12) | (cv2.subtract(g, b) > 48)] = 0
+    green[(cv2.subtract(b, r) < 8) | (cv2.subtract(g, b) > 62)] = 0
     yy, xx = np.nonzero(cv2.bitwise_or(blue, green))
     dx, dy = (xx*5 - 450)/1.22, yy*5 - 360
     u, v = direction
@@ -151,9 +168,15 @@ def water_turn(frame: Frame, direction: Vector) -> float:
     right = np.count_nonzero(near & (across > 90))
     left = np.count_nonzero(near & (across < -90))
     if max(right, left) < 460 or max(right, left) < 1.45 * min(right, left):
-        return 0.0
+        if sighting is None or sighting.peak_contrast < 0.70:
+            return 0.0
+        ahead, lateral = fish_offset(sighting, direction)
+        if abs(lateral) < 110 or abs(ahead) > abs(lateral):
+            return 0.0
+        side = 1 if lateral > 0 else -1
+    else:
+        side = 1 if right > left else -1
     # Screen coordinates are y-down. Turn toward the water-facing normal.
-    side = 1 if right > left else -1
     angle = degrees(atan2(-side*v, -side*u))
     return max(-95.0, min(95.0, angle)) if abs(angle) > 48 else 0.0
 
@@ -339,8 +362,18 @@ class PondPatrol:
             self.last_catches = catches
             self.attempts = 0
         # Check reachable fish before rotating away, including short gaps under trees.
+        seen = pond_fish(frame)
+        approaching = [f for f in seen if fish_offset(f, direction)[0] > 0]
+        nearest = min(approaching or seen, key=lambda f: f.dist_to_player, default=None)
+        slow = any(f.dist_to_player <= 470 for f in approaching)
         if self.attempts < (4 if self.rapid else 2):
-            fish = pond_fish(frame)
+            fish = [f for f in seen if ready_to_cast(f, direction)]
+            if not fish and nearest is not None:
+                runtime.log(
+                    f"远处鱼影 ({nearest.cx:.0f}, {nearest.cy:.0f})，距离 {nearest.dist_to_player:.0f}px，"
+                    f"置信度 {nearest.peak_contrast:.2f}，{'减速接近' if slow else '沿线观察'}。",
+                    detail=True,
+                )
             if fish:
                 runtime.sleep(0.10)
                 second = runtime.capture()
@@ -380,7 +413,7 @@ class PondPatrol:
                             self.reset_target()
                         return self.target
         if self.steps - self.last_camera >= 4 and not self.probes:
-            angle = water_turn(frame, direction)
+            angle = water_turn(frame, direction, nearest)
             if angle:
                 from .action.tree_chopping import YAW_PX_PER_DEG, YAW_CAMERA_SETTLE_S
                 from .action.tree_chopping_line_route import _drag_yaw
@@ -397,7 +430,7 @@ class PondPatrol:
         self.reset_target()
         stable = direction[0]*self.heading[0] + direction[1]*self.heading[1] > 0.985
         self.straight = self.straight + 1 if stable and not self.probes else 0
-        run = self.straight >= 3 and self.steps - self.last_turn >= 3
+        run = not slow and self.straight >= 3 and self.steps - self.last_turn >= 3
         self.heading = direction
         self.steps += 1
         self.attempts = 0

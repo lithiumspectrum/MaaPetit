@@ -321,3 +321,38 @@ def test_pitch_startup(auto, success, stopped, fallback):
         assert prepare_pitch(runtime, Mock(), auto=auto) == (not stopped)
         assert bind.called == auto
         assert fixed.called == fallback
+
+
+def test_distant_fish_slows_patrol_and_can_be_cast_at_closest_point(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    hit = Mock(cx=1086, cy=405.5, area_px=3095, confidence=.91, box=(1044, 372, 84, 67),
+               dist_to_player=446, is_gold=False)
+    detector = Mock()
+    detector.detect.return_value = [hit]
+    monkeypatch.setattr(pond, "get_fish_detector", lambda: detector)
+    fish, = pond.pond_fish(frame)
+    assert not pond.ready_to_cast(fish, (1, 0))
+    assert pond.ready_to_cast(fish, (0, 1))
+    assert pond.water_turn(frame, (0, 1), fish) == 90
+    assert pond.water_turn(frame, (1, 0), fish) == 0
+    patrol = pond.PondPatrol((1, 0), steps=8, straight=4)
+    monkeypatch.setattr(patrol, "read_line", lambda f: (frame[:, :, 0], (1, 0), False))
+    move = Mock()
+    monkeypatch.setattr(pond, "walk", move)
+    rt = Mock(stopped=False)
+    assert patrol.advance(rt, Mock(), frame, 0) is None
+    assert not move.call_args.kwargs["run"]
+    rt.capture.assert_not_called()
+
+
+def test_sunlit_water_but_not_yellow_green_bank():
+    from maapetit.agent.pond import water_turn
+
+    frame = np.full((720, 1280, 3), (48, 130, 74), np.uint8)
+    frame[150:640, 760:1080] = (60, 107, 50)
+    assert water_turn(frame, (0, 1)) == 90
+    frame[150:640, 760:1080] = (48, 130, 74)
+    assert water_turn(frame, (0, 1)) == 0
