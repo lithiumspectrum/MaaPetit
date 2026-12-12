@@ -109,10 +109,16 @@ def next_heading(mask: Frame, previous: Vector) -> Vector | None:
 
 
 def water_turn(frame: Frame, direction: Vector) -> float:
-    """Measure blue water on both sides of the rail, including behind the avatar."""
+    """Measure blue and green water on both sides of the rail, including behind the avatar."""
     sample = frame[90:710:5, 190:1090:5]
     hsv = cv2.cvtColor(sample, cv2.COLOR_BGR2HSV)
-    yy, xx = np.nonzero(cv2.inRange(hsv, (83, 68, 32), (121, 255, 255)))
+    blue = cv2.inRange(hsv, (83, 68, 32), (121, 255, 255))
+    # Dawn pond water can shift to H=73. Require a cyan component to
+    # distinguish it from grass and the green banks under the same light.
+    green = cv2.inRange(hsv, (69, 65, 32), (82, 255, 205))
+    b, g, r = cv2.split(sample)
+    green[(cv2.subtract(b, r) < 12) | (cv2.subtract(g, b) > 48)] = 0
+    yy, xx = np.nonzero(cv2.bitwise_or(blue, green))
     dx, dy = (xx*5 - 450)/1.22, yy*5 - 360
     u, v = direction
     along = dx*u + dy*v
@@ -304,25 +310,12 @@ class PondPatrol:
             runtime.sleep(0.22)
             return None
         self.lost = 0
-        if self.steps - self.last_camera >= 4 and not self.probes:
-            angle = water_turn(frame, direction)
-            if angle:
-                from .action.tree_chopping import YAW_PX_PER_DEG, YAW_CAMERA_SETTLE_S
-                from .action.tree_chopping_line_route import _drag_yaw
-
-                runtime.log(f"水面在{'右' if angle > 0 else '左'}侧，镜头转动 {abs(angle):.0f}°。")
-                _drag_yaw(runtime, adapter, round(angle * YAW_PX_PER_DEG))
-                runtime.sleep(YAW_CAMERA_SETTLE_S)
-                self.reset_target()
-                self.last_camera = self.steps
-                self.heading = rotate_heading(direction, angle)
-                self.straight = 0
-                return None
         if catches > self.last_catches:
             self.reset_target()
             self.last_catches = catches
             self.attempts = 0
-        if not self.probes and self.attempts < (4 if self.rapid else 2):
+        # Check reachable fish before rotating away, including short gaps under trees.
+        if self.attempts < (4 if self.rapid else 2):
             fish = pond_fish(frame)
             if fish:
                 runtime.sleep(0.10)
@@ -330,7 +323,15 @@ class PondPatrol:
                 if second is not None:
                     confirmed = [b for b in pond_fish(second)
                                  if any(hypot(a.cx-b.cx, a.cy-b.cy) < 55 for a in fish)]
-                    if confirmed:
+                    if not confirmed and not runtime.stopped:
+                        runtime.sleep(0.06)
+                        retry = runtime.capture()
+                        if retry is not None:
+                            confirmed = [b for b in pond_fish(retry)
+                                         if any(hypot(a.cx-b.cx, a.cy-b.cy) < 65 for a in fish)]
+                    if not confirmed:
+                        runtime.log("环线鱼影未通过连续帧复核，继续巡线。", detail=True)
+                    if confirmed and not runtime.stopped:
                         self.straight = 0
                         self.attempts += 1
                         target = min(confirmed, key=lambda f: (not self.matches(f), f.dist_to_player))
@@ -351,8 +352,24 @@ class PondPatrol:
                             nearby, key=lambda f: hypot(f.cx-target.cx, f.cy-target.cy), default=None,
                         )
                         if self.target is None:
+                            runtime.log("转身后未在原鱼影附近找到目标，重新观察。", detail=True)
                             self.reset_target()
                         return self.target
+        if self.steps - self.last_camera >= 4 and not self.probes:
+            angle = water_turn(frame, direction)
+            if angle:
+                from .action.tree_chopping import YAW_PX_PER_DEG, YAW_CAMERA_SETTLE_S
+                from .action.tree_chopping_line_route import _drag_yaw
+
+                runtime.log(f"水面在{'右' if angle > 0 else '左'}侧，镜头转动 {abs(angle):.0f}°。")
+                _drag_yaw(runtime, adapter, round(angle * YAW_PX_PER_DEG))
+                runtime.sleep(YAW_CAMERA_SETTLE_S)
+                self.reset_target()
+                self.attempts = 0
+                self.last_camera = self.steps
+                self.heading = rotate_heading(direction, angle)
+                self.straight = 0
+                return None
         self.reset_target()
         stable = direction[0]*self.heading[0] + direction[1]*self.heading[1] > 0.985
         self.straight = self.straight + 1 if stable and not self.probes else 0

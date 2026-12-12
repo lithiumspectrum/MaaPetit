@@ -132,6 +132,7 @@ def test_closed_route_never_reverses_at_cover(monkeypatch):
     monkeypatch.setattr(pond, "detect_route_line", lambda frame: image)
     move = Mock()
     monkeypatch.setattr(pond, "walk", move)
+    monkeypatch.setattr(pond, "pond_fish", lambda frame: [])
     patrol = pond.PondPatrol((1, 0), steps=10)
     runtime, adapter = Mock(), Mock()
     for i in range(11):
@@ -268,3 +269,33 @@ def test_bite_timing_excludes_button_hold_from_sampling_rate(monkeypatch):
     assert data["click_ms"] == pytest.approx(35)
     timing.report(Mock(), .04)
     assert not hud.update_fishing.call_args.kwargs["bite"]["hit"]
+
+
+def test_green_pond_at_dawn_excludes_grass():
+    from maapetit.agent.pond import water_turn
+
+    frame = np.full((720, 1280, 3), (45, 135, 72), np.uint8)
+    assert water_turn(frame, (0, 1)) == 0
+    frame[150:640, 760:1080] = (72, 103, 48)
+    assert water_turn(frame, (0, 1)) == 90
+    assert water_turn(frame, (0, -1)) == 90
+
+
+@pytest.mark.parametrize("covered", [False, True])
+def test_visible_fish_before_camera_turn_even_if_one_frame_misses(monkeypatch, covered):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    patrol = pond.PondPatrol((0, 1), steps=7)
+    monkeypatch.setattr(patrol, "read_line", lambda f: (frame[:, :, 0], None if covered else (0, 1), False))
+    fish = pond.FishShadow(921, 387, 3546, .88, (869, 356, 104, 62), 283, False, "ai_fish")
+    monkeypatch.setattr(pond, "pond_fish", Mock(side_effect=[[fish], [], [fish], [fish]]))
+    monkeypatch.setattr(pond, "water_turn", Mock(side_effect=AssertionError))
+    move = Mock()
+    monkeypatch.setattr(pond, "walk", move)
+    rt = Mock(stopped=False)
+    rt.capture.return_value = frame
+    assert patrol.advance(rt, Mock(), frame, 0) == fish
+    assert move.call_count == 1 and move.call_args.kwargs["face_only"]
+    assert move.call_args.args[1][0] > .9
