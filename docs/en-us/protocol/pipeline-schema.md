@@ -22,7 +22,7 @@ resource/
 │       ├── rec.onnx             # PP-OCRv6 small text recognition
 │       └── keys.txt             # Character dictionary
 └── pipeline/
-    ├── common.json              # 24 nodes: task entries, main-screen OCR, message sink
+    ├── common.json              # 25 nodes: task entries, main-screen OCR, message sink
     ├── exploration.json         # 14 nodes: Resident Assist entry + 13 carrier nodes
     ├── game_keys.json           # 7 nodes: configurable keybind dispatchers
     ├── runtime_options.json     # 3 nodes: FocusLost, DisplayProfile & MouseMotion carriers
@@ -85,9 +85,9 @@ These carrier nodes return `RunResult(success=True)` if executed directly; their
 
 ## Registered Custom Actions & Recognitions
 
-All Python extensions register through decorators in `agent/registration.py` (`@agent_action` and `@agent_recognition`) when `agent/main.py` imports the 11 modules under `agent/action/` and 1 module under `agent/recognition/`.
+All Python extensions register through decorators in `agent/registration.py` (`@agent_action` and `@agent_recognition`) when `agent/main.py` imports the 12 modules under `agent/action/` and 1 module under `agent/recognition/`.
 
-The codebase registers **17 `maapetit.*` namespaced custom actions**, **4 PascalCase utility/placeholder custom actions** (21 `@agent_action` handlers total), and **1 custom recognition** (`maapetit.ui_template`).
+The codebase registers **18 `maapetit.*` namespaced custom actions**, **4 PascalCase utility/placeholder custom actions** (22 `@agent_action` handlers total), and **1 custom recognition** (`maapetit.ui_template`).
 
 ### Custom Actions (`@agent_action`)
 
@@ -104,6 +104,7 @@ The codebase registers **17 `maapetit.*` namespaced custom actions**, **4 Pascal
 | `maapetit.redeem_codes` | `RedeemCodesAction` | `agent/action/claim_tasks.py` | Standard | Redeems built-in launch codes and user-supplied gift codes |
 | `maapetit.fishing` | `FishingAction` | `agent/action/fishing.py` | Standard | Spot auto-fishing with fish-shadow aim, golden-rim priority, auto-eat, and radiant catch stats |
 | `maapetit.coastal_fishing` | `CoastalFishingAction` | `agent/action/coastal_fishing.py` | Standard | Coastal patrol sprint, coastline segmentation, smooth 180-deg turn, `M`-map return to sea, and fishing (supports `patrol_only: true` via `MaaPetit_CoastalPatrolTest`) |
+| `maapetit.fishing_line` | `FishingLineAction` | `agent/action/fishing_line.py` | Standard | White-line patrol fishing around a pond: white-line route following, fish-shadow or fixed-distance stops, casts that put the camera back on the line, and line-end stop or turn-back |
 | `maapetit.bazaar_bridge_fishing` | `BazaarBridgeFishingAction` | `agent/action/bazaar_bridge_fishing.py` | Standard | Galactic Bazaar H-bridge patrol fishing with player-competition avoidance |
 | `maapetit.auto_cook` | `AutoCookAction` | `agent/action/cooking.py` | Standard | Continuous stovetop cooking with configurable ingredient quality range (`blue`/`purple`/`gold`) and confirmation modal handling |
 | `maapetit.exploration` | `ExplorationAction` | `agent/action/exploration.py` | Standard | Resident Assist background loop driving all 11 exploration helpers |

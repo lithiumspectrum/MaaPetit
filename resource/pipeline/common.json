@@ -210,6 +210,28 @@
     },
     "timeout": 1800000
   },
+  "MaaPetit_FishingLine": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.fishing_line",
+    "custom_action_param": {
+      "spot_trigger": "shadow",
+      "spot_interval_tiles": 3,
+      "spot_casts": 1,
+      "end_policy": "stop",
+      "max_catches": 0,
+      "no_catch_stop_minutes": 10,
+      "cast_hold": 0.35,
+      "bite_timeout": 18.0,
+      "reel_timeout": 45.0,
+      "auto_eat": true,
+      "auto_aim": true,
+      "target_quality": "all",
+      "record_harvest": true,
+      "align_camera": true
+    },
+    "timeout": 7200000
+  },
   "MaaPetit_CoastalFishing": {
     "recognition": "DirectHit",
     "action": "Custom",

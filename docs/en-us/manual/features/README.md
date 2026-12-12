@@ -64,6 +64,7 @@ Add these from **Add Task -> Game Control** (or **Pre-tasks**) for end-to-end un
 
 - [Daily Claims & Auto-Navigation](daily.md): Mailbox, Event Center, Loomi Footprints, Encyclopedia, Galactic Bazaar social claims, gift codes, and 3D beacon navigation.
 - [Auto-Fishing](fishing.md): Coastal Patrol, Bazaar Bridge, and Spot fishing modes, golden-rim filters, radiant catch tracking, and safe auto-eat.
+- [White-Line Patrol Fishing](fishing-line.md): Patrol fishing along a white-line route around a pond; route layout, stop triggers, and line-end handling.
 - [Auto-Cooking](cooking.md): Batch stovetop cooking with configurable ingredient quality ranges and confirmation handling.
 - [Auto Tree Chopping](tree-chopping.md): Chops trees along a white-line route; route layout and options.
 - [Resident Assist (11 Items)](resident-assist.md): Lightweight helpers for manual exploration, global hotkeys, dialogue menu protection, and pickup filters.

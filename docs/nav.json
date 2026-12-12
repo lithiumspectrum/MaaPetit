@@ -77,6 +77,15 @@
               }
             },
             {
+              "slug": "manual/features/fishing-line",
+              "file": "manual/features/fishing-line.md",
+              "title": { "zh-cn": "巡线自动钓鱼", "en-us": "White-Line Patrol Fishing" },
+              "description": {
+                "zh-cn": "人工渔场沿白线巡路钓鱼：路线铺法、停钓触发、每个钓位竿数与尽头处理。",
+                "en-us": "Patrol fishing along the white line around a fish pond: route layout, stop triggers, casts per spot, and line-end handling."
+              }
+            },
+            {
               "slug": "manual/features/cooking",
               "file": "manual/features/cooking.md",
               "title": { "zh-cn": "自动做菜", "en-us": "Auto-Cooking" },

@@ -1,0 +1,404 @@
+{
+  "option": {
+    "FishingLine_SpotTrigger": {
+      "type": "select",
+      "label": "$option.FishingLine_SpotTrigger.label",
+      "description": "$option.FishingLine_SpotTrigger.description",
+      "default_case": "shadow",
+      "cases": [
+        {
+          "name": "shadow",
+          "label": "$option.FishingLine_SpotTrigger.case.shadow",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "spot_trigger": "shadow"
+              }
+            }
+          }
+        },
+        {
+          "name": "distance",
+          "label": "$option.FishingLine_SpotTrigger.case.distance",
+          "option": [
+            "FishingLine_SpotInterval"
+          ],
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "spot_trigger": "distance"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "FishingLine_SpotInterval": {
+      "type": "input",
+      "label": "$option.FishingLine_SpotInterval.label",
+      "description": "$option.FishingLine_SpotInterval.description",
+      "inputs": [
+        {
+          "name": "tiles",
+          "label": "$option.FishingLine_SpotInterval.input.tiles.label",
+          "default": "3",
+          "placeholder": "3",
+          "pipeline_type": "int",
+          "verify": "^([1-9]|1[0-9]|20)$",
+          "pattern_msg": "$option.FishingLine_SpotInterval.input.tiles.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_FishingLine": {
+          "custom_action_param": {
+            "spot_interval_tiles": "{tiles}"
+          }
+        }
+      }
+    },
+    "FishingLine_SpotCasts": {
+      "type": "select",
+      "label": "$option.FishingLine_SpotCasts.label",
+      "description": "$option.FishingLine_SpotCasts.description",
+      "default_case": "1",
+      "cases": [
+        {
+          "name": "1",
+          "label": "$option.FishingLine_SpotCasts.case.1",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "spot_casts": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "2",
+          "label": "$option.FishingLine_SpotCasts.case.2",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "spot_casts": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "$option.FishingLine_SpotCasts.case.3",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "spot_casts": 3
+              }
+            }
+          }
+        }
+      ]
+    },
+    "FishingLine_EndPolicy": {
+      "type": "select",
+      "label": "$option.FishingLine_EndPolicy.label",
+      "description": "$option.FishingLine_EndPolicy.description",
+      "default_case": "stop",
+      "cases": [
+        {
+          "name": "stop",
+          "label": "$option.FishingLine_EndPolicy.case.stop",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "end_policy": "stop"
+              }
+            }
+          }
+        },
+        {
+          "name": "bounce",
+          "label": "$option.FishingLine_EndPolicy.case.bounce",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "end_policy": "bounce"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "FishingLine_MaxCatches": {
+      "type": "select",
+      "label": "$option.CoastalFishing_MaxCatches.label",
+      "description": "$option.FishingLine_MaxCatches.description",
+      "default_case": "unlimited",
+      "cases": [
+        {
+          "name": "unlimited",
+          "label": "$option.CoastalFishing_MaxCatches.case.unlimited",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "max_catches": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "20",
+          "label": "$option.Fishing_Catches.case.20",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "max_catches": 20
+              }
+            }
+          }
+        },
+        {
+          "name": "50",
+          "label": "$option.Fishing_Catches.case.50",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "max_catches": 50
+              }
+            }
+          }
+        },
+        {
+          "name": "100",
+          "label": "$option.Fishing_Catches.case.100",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "max_catches": 100
+              }
+            }
+          }
+        }
+      ]
+    },
+    "FishingLine_NoCatchStop": {
+      "type": "input",
+      "label": "$option.FishingLine_NoCatchStop.label",
+      "description": "$option.FishingLine_NoCatchStop.description",
+      "inputs": [
+        {
+          "name": "minutes",
+          "label": "$option.FishingLine_NoCatchStop.input.minutes.label",
+          "default": "10",
+          "pipeline_type": "int",
+          "verify": "^(?:0|[1-9][0-9]{0,2})$",
+          "pattern_msg": "$option.CoastalFishing_NoCatchStop.input.minutes.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_FishingLine": {
+          "custom_action_param": {
+            "no_catch_stop_minutes": "{minutes}"
+          }
+        }
+      }
+    },
+    "FishingLine_TargetQuality": {
+      "type": "select",
+      "label": "$option.Fishing_TargetQuality.label",
+      "description": "$option.FishingLine_TargetQuality.description",
+      "default_case": "all",
+      "cases": [
+        {
+          "name": "all",
+          "label": "$option.Fishing_TargetQuality.case.all",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "target_quality": "all"
+              }
+            }
+          }
+        },
+        {
+          "name": "gold_priority",
+          "label": "$option.Fishing_TargetQuality.case.gold_priority",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "target_quality": "gold_priority"
+              }
+            }
+          }
+        },
+        {
+          "name": "gold_only",
+          "label": "$option.CoastalFishing_TargetQuality.case.gold_only",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "target_quality": "gold_only"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "FishingLine_CustomStop": {
+      "type": "switch",
+      "label": "$option.Fishing_CustomStop.label",
+      "description": "$option.FishingLine_CustomStop.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "option": [
+            "FishingLine_CustomStopLimits"
+          ],
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "custom_stop": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "custom_stop": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "FishingLine_CustomStopLimits": {
+      "type": "input",
+      "label": "$option.Fishing_CustomStopLimits.label",
+      "description": "$option.Fishing_CustomStopLimits.description",
+      "min_filled": 1,
+      "min_filled_msg": "$option.Fishing_CustomStopLimits.min_filled_msg",
+      "inputs": [
+        {
+          "name": "target_catches",
+          "label": "$option.Fishing_CustomStopLimits.input.target_catches.label",
+          "description": "$option.Fishing_CustomStopLimits.input.target_catches.description",
+          "default": "",
+          "placeholder": "20",
+          "pipeline_type": "int",
+          "verify": "^[1-9][0-9]*$",
+          "pattern_msg": "$option.Fishing_CustomStopLimits.input.positive_int.pattern_msg"
+        },
+        {
+          "name": "max_duration_minutes",
+          "label": "$option.Fishing_CustomStopLimits.input.max_duration_minutes.label",
+          "description": "$option.Fishing_CustomStopLimits.input.max_duration_minutes.description",
+          "default": "",
+          "placeholder": "30",
+          "pipeline_type": "int",
+          "verify": "^[1-9][0-9]*$",
+          "pattern_msg": "$option.Fishing_CustomStopLimits.input.positive_int.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_FishingLine": {
+          "custom_action_param": {
+            "custom_target_catches": "{target_catches}",
+            "custom_max_duration_minutes": "{max_duration_minutes}"
+          }
+        }
+      }
+    },
+    "FishingLine_AutoEat": {
+      "type": "switch",
+      "label": "$option.Fishing_AutoEat.label",
+      "description": "$option.FishingLine_AutoEat.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "auto_eat": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "FishingLine_RecordHarvest": {
+      "type": "switch",
+      "label": "$option.Fishing_RecordHarvest.label",
+      "description": "$option.Fishing_RecordHarvest.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "record_harvest": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_FishingLine": {
+              "custom_action_param": {
+                "record_harvest": false
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "task": [
+    {
+      "name": "fishing_line",
+      "label": "$task.fishing_line.label",
+      "description": "$task.fishing_line.description",
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_FishingLine",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
+      ],
+      "option": [
+        "FishingLine_SpotTrigger",
+        "FishingLine_SpotCasts",
+        "FishingLine_EndPolicy",
+        "FishingLine_MaxCatches",
+        "FishingLine_NoCatchStop",
+        "FishingLine_TargetQuality",
+        "FishingLine_CustomStop",
+        "FishingLine_AutoEat",
+        "FishingLine_RecordHarvest"
+      ]
+    }
+  ]
+}
