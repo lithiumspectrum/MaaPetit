@@ -59,6 +59,8 @@
   "task.auto_navigate.description": "Tracks a beacon on the map, automatically steers, sprints, jumps over obstacles, and climbs pier stairs to reach Elsasani (for Galactic Bazaar) or any specified Neighbor.",
   "task.redeem_codes.label": "Redeem Gift Codes",
   "task.redeem_codes.description": "Fetches the latest active gift codes from the online API (falling back to local cache and built-in backup offline), navigates to Phone → Settings → Account → Redeem, and tracks redemption status per in-game UID.",
+  "option.Pond_AutoPitch.label": "Auto-calibrate camera pitch",
+  "option.Pond_AutoPitch.description": "Measure camera limits at startup and return to the steepest downward view. Keep the mouse still. Turn off for fixed downward steps.",
   "option.Pond_RouteMode.label": "Route mode",
   "option.Pond_RouteMode.description": "Closed loops keep the current direction through cover and stop after six blind steps. Open paths reverse at the end.",
   "option.Pond_RouteMode.case.closed": "Closed loop (one way)",

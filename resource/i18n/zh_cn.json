@@ -59,6 +59,8 @@
   "task.auto_navigate.description": "通过地图开启追踪信标，自动转向、冲刺、跳过障碍并绕上栈桥台阶，支持自动找艾莎莎尼传送至星空街市或寻找任意指定友邻。",
   "task.redeem_codes.label": "兑换码兑换",
   "task.redeem_codes.description": "自动从在线兑换码接口获取最新有效兑换码（离线自动回退本地缓存与内置备份），进入 手机 → 设置 → 账号 → 前往兑换 批量兑换并按游戏右下角 UID 独立记录各账号的已兑换情况。",
+  "option.Pond_AutoPitch.label": "自动校准俯视角",
+  "option.Pond_AutoPitch.description": "启动时自动测量镜头上下限并回到最大俯视角。校准期间请勿移动鼠标。关闭后使用固定步长下拉镜头。",
   "option.Pond_RouteMode.label": "路线模式",
   "option.Pond_RouteMode.description": "闭环沿同一方向通过遮挡，连续六步找不到白线则停止。开放路线在尽头原路返回。",
   "option.Pond_RouteMode.case.closed": "闭环单向（推荐）",

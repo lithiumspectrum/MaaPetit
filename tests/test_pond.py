@@ -299,3 +299,25 @@ def test_visible_fish_before_camera_turn_even_if_one_frame_misses(monkeypatch, c
     assert patrol.advance(rt, Mock(), frame, 0) == fish
     assert move.call_count == 1 and move.call_args.kwargs["face_only"]
     assert move.call_args.args[1][0] > .9
+
+
+@pytest.mark.parametrize("auto,success,stopped,fallback", [
+    (True, True, False, False), (True, False, False, True),
+    (True, False, True, False), (False, False, False, True),
+])
+def test_pitch_startup(auto, success, stopped, fallback):
+    from unittest.mock import Mock, patch
+    from maapetit.agent.pond import prepare_pitch
+
+    runtime = Mock(stopped=False)
+    with patch("maapetit.agent.navigation.pitch_control.PitchController.from_runtime") as bind, \
+            patch("maapetit.agent.action.tree_chopping._pitch_to_top_down") as fixed:
+        def calibrate(goal):
+            assert goal == 0
+            runtime.stopped = stopped
+            return Mock(succeeded=success, elapsed_s=1.25)
+        bind.return_value.set_pitch.side_effect = calibrate
+        bind.return_value.calibration = None
+        assert prepare_pitch(runtime, Mock(), auto=auto) == (not stopped)
+        assert bind.called == auto
+        assert fixed.called == fallback

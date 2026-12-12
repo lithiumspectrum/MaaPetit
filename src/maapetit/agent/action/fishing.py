@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import assert_never
 
 from maapetit.agent.coastal_ai import get_fish_detector
-from maapetit.agent.pond import PondPatrol, pond_fish
+from maapetit.agent.pond import PondPatrol, pond_fish, prepare_pitch
 from maapetit.agent.tree_chopping_line import parse_sun_hours
 from maapetit.agent.fish_rarity import lookup_species_rarity
 from maa.custom_action import CustomAction
@@ -160,6 +160,7 @@ class FishingAction(CustomAction):
         # PI option overrides may replace the complete custom_action_param.
         is_pond = getattr(argv, "node_name", "") == "MaaPetit_Pond" or params.get("pond_loop")
         patrol = PondPatrol(closed=params.get("route_mode") != "open") if is_pond else None
+        flick_cast = patrol is not None and params.get("cast_strategy", "flick_cast") == "flick_cast"
         if patrol:
             patrol.sunrise, patrol.sunset, valid_hours = parse_sun_hours(params.get("sunrise"), params.get("sunset"))
             if not valid_hours:
@@ -263,11 +264,11 @@ class FishingAction(CustomAction):
 
         try:
             if patrol:
-                from .tree_chopping import _pitch_to_top_down
-
                 if not ensure_fishing_rod_equipped(runtime, adapter, vision):
                     return False
-                _pitch_to_top_down(runtime, adapter)
+                if not prepare_pitch(runtime, adapter, auto=bool(params.get("auto_pitch", True))):
+                    return False
+                runtime.log("环线抛竿策略为" + ("甩狙。" if flick_cast else "落点复核微调。"))
                 runtime.log(f"{'闭环单向' if patrol.closed else '开放路线折返'}：自动转向水面，直路奔跑，自动进食{'开启' if auto_eat else '关闭'}。")
             while (
                 (casts < max_casts and loop_steps < max_loop_guards)
@@ -508,6 +509,9 @@ class FishingAction(CustomAction):
                             fallback_hold_s=cast_hold,
                             target_quality=target_quality,
                             fish_detector=pond_fish if patrol else _detect_stationary_fish,
+                            direct_first_move=flick_cast,
+                            verify_fish_before_release=patrol is not None,
+                            predictive_lead=patrol is None,
                             tracker=adaptive_tracker,
                             abort_check=stop_ctrl.make_duration_abort_check(),
                         )

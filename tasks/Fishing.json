@@ -438,6 +438,66 @@
         }
       }
     },
+    "Pond_CastStrategy": {
+      "type": "select",
+      "label": "$option.CoastalFishing_CastStrategy.label",
+      "description": "$option.CoastalFishing_CastStrategy.description",
+      "default_case": "flick_cast",
+      "cases": [
+        {
+          "name": "flick_cast",
+          "label": "$option.CoastalFishing_CastStrategy.case.flick_cast",
+          "pipeline_override": {
+            "MaaPetit_Pond": {
+              "custom_action_param": {
+                "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        },
+        {
+          "name": "center_recheck",
+          "label": "$option.CoastalFishing_CastStrategy.case.center_recheck",
+          "pipeline_override": {
+            "MaaPetit_Pond": {
+              "custom_action_param": {
+                "cast_strategy": "center_recheck"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Pond_AutoPitch": {
+      "type": "switch",
+      "label": "$option.Pond_AutoPitch.label",
+      "description": "$option.Pond_AutoPitch.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_Pond": {
+              "custom_action_param": {
+                "auto_pitch": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_Pond": {
+              "custom_action_param": {
+                "auto_pitch": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "Pond_AutoEat": {
       "type": "switch",
       "label": "$option.Fishing_AutoEat.label",
@@ -1282,7 +1342,7 @@
       "default_check": false,
       "entry": "MaaPetit_Pond",
       "controller": ["petit_windows", "petit_linux_gamescope", "petit_linux_portal"],
-      "option": ["Pond_RouteMode", "Pond_SunHours", "Pond_MaxCatches", "Pond_NoCatchStop", "Pond_AutoEat"]
+      "option": ["Pond_RouteMode", "Pond_SunHours", "Pond_CastStrategy", "Pond_AutoPitch", "Pond_MaxCatches", "Pond_NoCatchStop", "Pond_AutoEat"]
     },
     {
       "name": "fishing_spot",

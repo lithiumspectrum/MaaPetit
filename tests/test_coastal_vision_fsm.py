@@ -68,6 +68,12 @@ class ReticleServoAndAimFsmTests(unittest.TestCase):
         self.assertEqual(servo.approach_move(ret, 1150, 500, 650, direct=True), (1840, 0))
 
     def test_coastal_direct_approach_only_on_first_live_move(self) -> None:
+        self._check_direct_approach("right")
+
+    def test_pond_direct_approach_only_on_first_live_move(self) -> None:
+        self._check_direct_approach(None)
+
+    def _check_direct_approach(self, ocean_side: str | None) -> None:
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         initial = cv_mod.FishShadow(800, 340, 400, 82, (780, 325, 40, 30), 180, False, "ai_fish")
         fish = cv_mod.FishShadow(900, 340, 400, 82, (880, 325, 40, 30), 180, False, "ai_fish")
@@ -100,7 +106,7 @@ class ReticleServoAndAimFsmTests(unittest.TestCase):
                         rt, SimpleNamespace(release=lambda: None, check=lambda: None),  # type: ignore[arg-type]
                         SimpleNamespace(detect_cast_reticle=lambda *a, **kw: next(rings)),  # type: ignore[arg-type]
                         SimpleNamespace(tool_tab_ready=False),  # type: ignore[arg-type]
-                        mode="strict", ocean_side="right", initial_target=initial, tracker=tracker,
+                        mode="strict", ocean_side=ocean_side, initial_target=initial, tracker=tracker,
                         fish_detector=lambda _: next(scans, [fish]), direct_first_move=enabled,
                     )
                 self.assertEqual(result.status, "hit_cast")

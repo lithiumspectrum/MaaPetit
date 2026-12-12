@@ -2993,7 +2993,7 @@ class CoastalVision:
                 _, mv, _, ml = cv2.minMaxLoc(res)
                 score = float(mv)
                 if best is None or score > best[0]:
-                    best = (score, scale, ox + int(ml[0]) + tw // 2, oy + int(ml[1]) + th // 2)
+                    best = (score, scale, ox + int(ml[0]) + int(tw) // 2, oy + int(ml[1]) + int(th) // 2)
             if best is not None and best[0] >= max(_BOBBER_MATCH_THRESHOLD + 0.12, 0.72):
                 return best
             templates = rest
@@ -3005,7 +3005,7 @@ class CoastalVision:
             _, mv, _, ml = cv2.minMaxLoc(res)
             score = float(mv)
             if best is None or score > best[0]:
-                best = (score, scale, ox + int(ml[0]) + tw // 2, oy + int(ml[1]) + th // 2)
+                best = (score, scale, ox + int(ml[0]) + int(tw) // 2, oy + int(ml[1]) + int(th) // 2)
         return best
 
     def _classify_bobber_ring(
@@ -4756,9 +4756,11 @@ def aim_and_cast_reticle(
 
     strict = mode == "strict"
     track_coastal_target = strict and ocean_side in ("left", "right") and initial_target is not None
-    # Bridge fishing also uses strict mode. Only coastal patrol opts in, and only
-    # the first steering tick may use the new locked-camera position.
-    trace_approach = direct_first_move and track_coastal_target
+    # Pond patrol supplies its own detector and has no fixed ocean side.
+    # Keep coastal-only release and cancellation rules separate.
+    trace_approach = direct_first_move and strict and initial_target is not None and (
+        track_coastal_target or fish_detector is not None
+    )
     direct_pending = trace_approach
     settling = False
     settle_samples: list[CastReticle] = []
@@ -5002,7 +5004,7 @@ def aim_and_cast_reticle(
                     all_fishes,
                     now_t,
                     strict=strict,
-                    track_coastal_target=track_coastal_target,
+                    track_coastal_target=track_coastal_target or trace_approach,
                     quality_policy=quality_policy,
                     runtime=runtime,
                 )

@@ -17,6 +17,30 @@ from .tree_chopping_vision import PLAYER_TILE_CENTER_XY
 Vector = tuple[float, float]
 
 
+def prepare_pitch(runtime, adapter, *, auto: bool) -> bool:
+    from .action.tree_chopping import _pitch_to_top_down
+    from .navigation.pitch_control import PitchControlConfig, PitchController
+
+    if runtime.stopped:
+        return False
+    if auto:
+        runtime.log("正在校准俯仰范围，镜头将上下移动一次，请勿移动鼠标。")
+        controller = PitchController.from_runtime(runtime, adapter, config=PitchControlConfig(max_limit_steps=32))
+        result = controller.set_pitch(0.0)
+        if runtime.stopped:
+            return False
+        if result.succeeded:
+            runtime.log(f"已回到最大俯视角，校准用时 {result.elapsed_s:.1f} 秒。")
+            return True
+        # Respect an inverted axis if calibration succeeded but anchoring failed.
+        sign = controller.calibration.mouse_down_sign if controller.calibration else 1
+        runtime.log("未确认俯视极限，改用固定步长调整镜头。")
+        _pitch_to_top_down(runtime, adapter, dy_step=200 * sign)
+    else:
+        _pitch_to_top_down(runtime, adapter)
+    return not runtime.stopped
+
+
 def pond_fish(frame: Frame) -> list[FishShadow]:
     """The coastal water mask excludes constructed ponds. Use the model directly."""
     model = get_fish_detector()
