@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 
 import cv2
 from typing import TYPE_CHECKING, Protocol, TypeVar, assert_never, cast
@@ -678,6 +679,43 @@ class _RapidBiteScan:
         return None
 
 
+@dataclass
+class _BiteTiming:
+    rapid: bool
+    start: float
+    frames: int = 0
+    capture_s: float = 0.0
+    detect_s: float = 0.0
+
+    def record(self, before: float, captured: float, detected: float) -> None:
+        self.frames += 1
+        self.capture_s += captured - before
+        self.detect_s += detected - captured
+
+    def report(self, runtime: Runtime, end: float, click_s: float | None = None) -> None:
+        if not self.frames:
+            return
+        rate = self.frames / max(0.000001, end - self.start)
+        scale = 1000 / self.frames
+        detail = (
+            f"{'高频' if self.rapid else '常规'}采样 {self.frames} 次，{rate:.1f} 次/秒，"
+            f"平均截图 {self.capture_s * scale:.1f} ms，平均检测 {self.detect_s * scale:.1f} ms"
+        )
+        if click_s is not None:
+            detail += f"，点击调用（含按住） {click_s * 1000:.1f} ms"
+        runtime.log(detail, detail=True)
+        if debug_hud.is_active():
+            debug_hud.update_fishing(
+                phase="bite_detected" if click_s is not None else "bite_timeout",
+                phase_label="咬钩已点击" if click_s is not None else "等咬钩超时",
+                detail=detail, clear_timer=True, force=True,
+                bite={"hit": click_s is not None, "rapid": self.rapid, "samples": self.frames,
+                      "samples_per_s": rate, "capture_ms": self.capture_s * scale,
+                      "detect_ms": self.detect_s * scale,
+                      "click_ms": None if click_s is None else click_s * 1000},
+            )
+
+
 def wait_for_bite(
     runtime: Runtime,
     adapter: ForegroundInput,
@@ -699,6 +737,7 @@ def wait_for_bite(
     bite_deadline = task_time.monotonic() + bite_timeout
     bite_start = task_time.monotonic()
     scan = _RapidBiteScan() if quick_hook and rapid_hook else None
+    timing = _BiteTiming(rapid_hook, perf_counter()) if quick_hook else None
     next_aux_check = bite_start
     tab_return_streak = occluded_hud_streak = 0
     last_popup_check_at = last_net_check_at = bite_start
@@ -724,7 +763,9 @@ def wait_for_bite(
     while task_time.monotonic() < bite_deadline and not runtime.stopped:
         if duration_expired_fn():
             return BiteStopped() if runtime.stopped else BiteDurationReached(frame=frame)
+        before = perf_counter() if timing else 0.0
         frame = runtime.capture()
+        captured = perf_counter() if timing else 0.0
         now_b = task_time.monotonic()
         # Prioritise the short freshwater strike window over logging and OCR.
         hit = None
@@ -732,10 +773,19 @@ def wait_for_bite(
             hit = scan.detect(vision, frame, now_b)
         elif quick_hook:
             hit = vision.detect_bite(frame)
-        if hit is not None:
-            if runtime.stopped or not adapter.click_mouse(0, seconds=0.035):
-                return BiteStopped()
-            return BiteDetected(hit=hit, frame=frame)
+        if timing:
+            detected = perf_counter()
+            if hit is not None:
+                if runtime.stopped:
+                    return BiteStopped()
+                click_start = perf_counter()
+                if not adapter.click_mouse(0, seconds=0.035):
+                    return BiteStopped()
+                click_s = perf_counter() - click_start
+                timing.record(before, captured, detected)
+                timing.report(runtime, detected, click_s)
+                return BiteDetected(hit=hit, frame=frame)
+            timing.record(before, captured, detected)
         # Strike detection runs on every captured frame. Limit heavier HUD checks
         # during retries so they cannot occupy every inter-frame interval.
         if quick_hook and rapid_hook:
@@ -878,7 +928,9 @@ def wait_for_bite(
         return BiteStopped()
     if duration_expired_fn():
         return BiteDurationReached(frame=frame)
-    if debug_hud.is_active():
+    if timing:
+        timing.report(runtime, perf_counter())
+    elif debug_hud.is_active():
         debug_hud.update_fishing(
             phase="bite_timeout",
             phase_label="等咬钩超时",

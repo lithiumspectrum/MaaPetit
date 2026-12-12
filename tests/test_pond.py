@@ -228,3 +228,43 @@ def test_rapid_scan_with_many_moving_highlights():
         h, w = icon.shape[:2]
         pulse[180:180+h, 610:610+w] = icon
         assert scan.detect(vision, pulse, 0.1) is not None, scale
+
+
+def test_pond_lighting_tracks_server_time_and_restores_previous(monkeypatch):
+    from maapetit.agent import pond, tree_chopping_line as light
+
+    previous = light.current_line_light()
+    patrol = pond.PondPatrol(sunrise=6, sunset=18)
+    observed = []
+    frame = np.zeros((720, 1280, 3), np.uint8)
+
+    def read_mask(frame):
+        observed.append(light.current_line_light())
+        return mask([(640, 450), (640, 100)])
+
+    monkeypatch.setattr(pond, "detect_route_line", read_mask)
+    for hour in (12, 18.75, 23):
+        monkeypatch.setattr(light, "game_hour_now", lambda: hour)
+        patrol.read_line(frame)
+        assert light.current_line_light() is previous
+        assert observed[-1] == light.line_light(hour, 6, 18)
+    assert observed[1].dusk and not observed[0].dusk
+
+
+def test_bite_timing_excludes_button_hold_from_sampling_rate(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import fishing_shared as shared
+
+    hud = Mock()
+    monkeypatch.setattr(shared, "debug_hud", hud)
+    timing = shared._BiteTiming(True, 0)
+    timing.record(0, .010, .012)
+    timing.record(.015, .025, .030)
+    timing.report(Mock(), .030, .035)
+    data = hud.update_fishing.call_args.kwargs["bite"]
+    assert data["samples_per_s"] == pytest.approx(2 / .030)
+    assert data["capture_ms"] == pytest.approx(10)
+    assert data["detect_ms"] == pytest.approx(3.5)
+    assert data["click_ms"] == pytest.approx(35)
+    timing.report(Mock(), .04)
+    assert not hud.update_fishing.call_args.kwargs["bite"]["hit"]

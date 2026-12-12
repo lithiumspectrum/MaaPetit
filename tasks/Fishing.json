@@ -313,6 +313,37 @@
         }
       ]
     },
+    "Pond_SunHours": {
+      "type": "input",
+      "label": "$option.TreeChopping_SunHours.label",
+      "description": "$option.TreeChopping_SunHours.description",
+      "inputs": [
+        {
+          "name": "sunrise",
+          "label": "$option.TreeChopping_SunHours.input.sunrise.label",
+          "default": "07:00",
+          "placeholder": "07:00",
+          "verify": "^\\s*([01]?[0-9]|2[0-3])(:[0-5][0-9])?\\s*$",
+          "pattern_msg": "$option.TreeChopping_SunHours.pattern_msg"
+        },
+        {
+          "name": "sunset",
+          "label": "$option.TreeChopping_SunHours.input.sunset.label",
+          "default": "16:00",
+          "placeholder": "16:00",
+          "verify": "^\\s*([01]?[0-9]|2[0-3])(:[0-5][0-9])?\\s*$",
+          "pattern_msg": "$option.TreeChopping_SunHours.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_Pond": {
+          "custom_action_param": {
+            "sunrise": "{sunrise}",
+            "sunset": "{sunset}"
+          }
+        }
+      }
+    },
     "Pond_RouteMode": {
       "type": "select",
       "label": "$option.Pond_RouteMode.label",
@@ -1251,7 +1282,7 @@
       "default_check": false,
       "entry": "MaaPetit_Pond",
       "controller": ["petit_windows", "petit_linux_gamescope", "petit_linux_portal"],
-      "option": ["Pond_RouteMode", "Pond_MaxCatches", "Pond_NoCatchStop", "Pond_AutoEat"]
+      "option": ["Pond_RouteMode", "Pond_SunHours", "Pond_MaxCatches", "Pond_NoCatchStop", "Pond_AutoEat"]
     },
     {
       "name": "fishing_spot",

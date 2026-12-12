@@ -7,6 +7,7 @@ from math import atan2, cos, degrees, hypot, radians, sin
 import cv2
 import numpy as np
 
+from . import tree_chopping_line as lighting
 from .coastal_ai import get_fish_detector
 from .coastal_vision import FishShadow, _fish_hud_mask
 from .img_types import Frame
@@ -210,6 +211,21 @@ class PondPatrol:
     straight: int = 0
     misses: int = 0
     target: FishShadow | None = None
+    sunrise: float = lighting.GAME_DEFAULT_SUNRISE_H
+    sunset: float = lighting.GAME_DEFAULT_SUNSET_H
+
+    def read_line(self, frame: Frame) -> tuple[Frame, Vector | None, bool]:
+        previous = lighting.current_line_light()
+        try:
+            lighting.set_line_light(lighting.line_light(lighting.game_hour_now(), self.sunrise, self.sunset))
+            mask = detect_route_line(frame)
+            direction = next_heading(mask, self.heading)
+            if direction is not None:
+                return mask, direction, False
+            mask = cv2.bitwise_or(mask, shaded_rail(frame))
+            return mask, next_heading(mask, self.heading), True
+        finally:
+            lighting.set_line_light(previous)
 
     @property
     def rapid(self) -> bool:
@@ -242,13 +258,9 @@ class PondPatrol:
             self.lost = 5
             runtime.log("连续移动后画面没有明显变化，检查角色是否受阻。")
             return None
-        mask = detect_route_line(frame)
-        direction = next_heading(mask, self.heading)
-        if direction is None:
-            mask = cv2.bitwise_or(mask, shaded_rail(frame))
-            direction = next_heading(mask, self.heading)
-            if direction:
-                runtime.log("已通过暗色路面复查找回白线。", detail=True)
+        mask, direction, shaded = self.read_line(frame)
+        if shaded and direction:
+            runtime.log("已通过暗色路面复查找回白线。", detail=True)
         if direction is None and not self.steps and self.last_camera < 0:
             # A restart after casting can leave both visible exits below the feet.
             direction = next_heading(mask, (1.0, 0.0)) or next_heading(mask, (-1.0, 0.0))

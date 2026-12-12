@@ -26,6 +26,7 @@ from typing import assert_never
 
 from maapetit.agent.coastal_ai import get_fish_detector
 from maapetit.agent.pond import PondPatrol, pond_fish
+from maapetit.agent.tree_chopping_line import parse_sun_hours
 from maapetit.agent.fish_rarity import lookup_species_rarity
 from maa.custom_action import CustomAction
 
@@ -160,6 +161,9 @@ class FishingAction(CustomAction):
         is_pond = getattr(argv, "node_name", "") == "MaaPetit_Pond" or params.get("pond_loop")
         patrol = PondPatrol(closed=params.get("route_mode") != "open") if is_pond else None
         if patrol:
+            patrol.sunrise, patrol.sunset, valid_hours = parse_sun_hours(params.get("sunrise"), params.get("sunset"))
+            if not valid_hours:
+                runtime.log("游戏日照时间无效，使用默认日出 07:00、日落 16:00。")
             params.setdefault("no_catch_stop_minutes", 10)
         title = "环线钓鱼" if patrol else "定点自动钓鱼"
         stop_policy = parse_fishing_stop_policy(params, mode="coastal" if patrol else "spot")
