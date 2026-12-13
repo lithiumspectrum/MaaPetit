@@ -21,11 +21,12 @@ Built on verified 《星布谷地》 fishing mechanics (referencing `mywen35-bee
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import assert_never
 
 from maapetit.agent.coastal_ai import get_fish_detector
-from maapetit.agent.pond import PondPatrol, cancel_bank, pond_fish, prepare_pitch
+from maapetit.agent.pond import PondEscapeWatch, PondPatrol, cancel_bank, pond_fish, prepare_pitch
 from maapetit.agent.tree_chopping_line import parse_sun_hours
 from maapetit.agent.fish_rarity import lookup_species_rarity
 from maa.custom_action import CustomAction
@@ -638,20 +639,26 @@ class FishingAction(CustomAction):
                 spot_hooks = _runtime_hooks()
                 if patrol and patrol.rapid:
                     runtime.log(f"相近鱼影已连续失手 {patrol.misses} 次，逐帧检测咬钩。")
-                bite_res = wait_for_bite(
-                    runtime,
-                    adapter,
-                    vision,
-                    detector,
-                    food_vision,
-                    initial_frame=pre_frame,
-                    bite_timeout=bite_timeout,
-                    quick_hook=patrol is not None,
-                    rapid_hook=bool(patrol and patrol.rapid),
-                    duration_expired_fn=stop_ctrl.is_duration_reached,
-                    network_guard=network_guard,
-                    hooks=spot_hooks,
-                )
+                drop = cast_ctx.aim_res.drop_xy if patrol and cast_ctx is not None else None
+                # ThreadPoolExecutor starts no worker until the first scheduled check.
+                with ThreadPoolExecutor(max_workers=1, thread_name_prefix="pond-watch") as pool:
+                    watch = PondEscapeWatch(drop, pool)
+                    bite_res = wait_for_bite(
+                        runtime,
+                        adapter,
+                        vision,
+                        detector,
+                        food_vision,
+                        initial_frame=pre_frame,
+                        bite_timeout=bite_timeout,
+                        quick_hook=patrol is not None,
+                        rapid_hook=bool(patrol and patrol.rapid),
+                        duration_expired_fn=stop_ctrl.is_duration_reached,
+                        network_guard=network_guard,
+                        hooks=spot_hooks,
+                        check_escape=watch.check,
+                        reset_escape=watch.reset,
+                    )
 
                 if runtime.stopped or isinstance(bite_res, BiteStopped):
                     return False
@@ -711,7 +718,14 @@ class FishingAction(CustomAction):
                     runtime.sleep(0.5)
                     continue
 
-                if isinstance(bite_res, (BiteTimeout, BiteEscaped)):
+                if isinstance(bite_res, BiteEscaped):
+                    exhausted_recoveries = 0
+                    _flush_cast_samples("escaped")
+                    runtime.log(f"第 {idx} 竿连续 5 次未发现落点附近的鱼影，提前收竿重寻。")
+                    retract_cast_and_wait(runtime, adapter, vision)
+                    continue
+
+                if isinstance(bite_res, BiteTimeout):
                     if patrol:
                         patrol.missed()
                     exhausted_recoveries = 0

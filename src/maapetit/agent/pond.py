@@ -1,6 +1,7 @@
 """Water-facing pursuit of a continuous printed line around freshwater ponds."""
 from __future__ import annotations
 
+from concurrent.futures import Executor, Future
 from dataclasses import dataclass
 from math import atan2, cos, degrees, hypot, radians, sin
 
@@ -52,6 +53,72 @@ def pond_fish(frame: Frame) -> list[FishShadow]:
                    h.is_gold, "ai_gold" if h.is_gold else "ai_fish")
         for h in hits if 65 <= h.dist_to_player <= 610
     ]
+
+
+def empty_drop(frame: Frame, drop: tuple[int, int]) -> bool:
+    """Only count a miss when the landing area is visible and the detector is available."""
+    model = get_fish_detector()
+    if model is None or not model.ready:
+        return False
+    x, y = drop
+    roi = frame[max(0, y-95):y+95, max(0, x-95):x+95]
+    if not roi.size:
+        return False
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    if gray.mean() < 32 or gray.std() < 4:
+        return False
+    # The camera can settle after casting. Even a weak detection overlapping
+    # the landing area is a reason to keep waiting, including clustered fish.
+    def nearby(image: Frame) -> bool:
+        hits = model.detect(image, hud_mask=None, conf_fish=0.28, conf_gold=0.28)
+        for hit in hits:
+            left, top, width, height = hit.box
+            dx = max(left-x, x-left-width, 0)
+            dy = max(top-y, y-top-height, 0)
+            if hypot(dx, dy) <= 130:
+                return True
+        return False
+
+    if nearby(frame):
+        return False
+    # Recheck darker water at a second exposure before declaring it empty.
+    if gray.mean() < 110 and nearby(cv2.convertScaleAbs(frame, alpha=1.8)):
+        return False
+    return True
+
+
+@dataclass
+class PondEscapeWatch:
+    """One outstanding inference per cast. Never queue old frames behind a slow model."""
+    drop: tuple[int, int] | None
+    pool: Executor
+    pending: Future[bool] | None = None
+    last_sample: float = -1.0
+    misses: int = 0
+
+    def reset(self) -> None:
+        if self.pending is not None:
+            self.pending.cancel()
+        self.pending = None
+        self.misses = 0
+
+    def check(self, frame: Frame, now: float, start: float) -> bool:
+        if self.drop is None or now - start < 6.5:
+            return False
+        if self.pending is not None:
+            if not self.pending.done():
+                return False
+            empty = self.pending.result()
+            self.pending = None
+            self.misses = self.misses + 1 if empty and now - self.last_sample < 1.5 else 0
+            if self.misses >= 5:
+                return True
+        if now - self.last_sample >= 0.7:
+            if now - self.last_sample >= 1.5:
+                self.misses = 0
+            self.last_sample = now
+            self.pending = self.pool.submit(empty_drop, frame.copy(), self.drop)
+        return False
 
 
 def fish_offset(fish: FishShadow, direction: Vector) -> Vector:

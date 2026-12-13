@@ -412,3 +412,51 @@ def test_missing_reticle_reorients_once_then_reacquires(monkeypatch):
         patrol.aim_cancelled("no_reticle")
         assert not patrol.retry_view
         assert patrol.attempts == 2
+
+
+def test_empty_drop_checks_dark_water_and_keeps_weak_fish(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    model = Mock(ready=True)
+    monkeypatch.setattr(pond, "get_fish_detector", lambda: model)
+    frame = np.full((720, 1280, 3), 60, np.uint8)
+    assert not pond.empty_drop(frame, (600, 260))
+    frame[:, ::2] = 90
+    distant = Mock(box=(100, 250, 38, 20))
+    nearby = Mock(box=(715, 245, 70, 30))
+    model.detect.side_effect = [[distant], [nearby], [], []]
+    assert not pond.empty_drop(frame, (600, 260))
+    assert pond.empty_drop(frame, (600, 260))
+    model.ready = False
+    assert not pond.empty_drop(frame, (600, 260))
+
+
+def test_pond_escape_requires_five_fresh_checks_and_resets():
+    from concurrent.futures import Future
+    from unittest.mock import Mock
+    from maapetit.agent.pond import PondEscapeWatch
+
+    pool = Mock()
+    pool.submit.side_effect = lambda *args: Future()
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    assert not PondEscapeWatch(None, pool).check(frame, 12, 0)
+    watch = PondEscapeWatch((758, 226), pool)
+    assert not watch.check(frame, 6.4, 0)
+    pool.submit.assert_not_called()
+    assert not watch.check(frame, 6.5, 0)
+    assert not watch.check(frame, 7.3, 0)
+    assert pool.submit.call_count == 1
+    watch.pending.set_result(True)
+    assert not watch.check(frame, 7.4, 0)
+    assert watch.misses == 1
+    watch.pending.set_result(False)
+    assert not watch.check(frame, 8.2, 0)
+    assert watch.misses == 0
+    watch.reset()
+    assert watch.pending is None
+    for i in range(5):
+        now = 9.0 + i * .75
+        assert not watch.check(frame, now, 0)
+        watch.pending.set_result(True)
+        assert watch.check(frame, now + .1, 0) == (i == 4)

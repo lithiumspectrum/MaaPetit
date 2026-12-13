@@ -8,6 +8,8 @@ Stand on a continuous white line on a dirt path beside the ponds. Avoid forks. Z
 
 Automatic pitch calibration moves the camera up and down at startup and returns to the steepest downward view. Keep the mouse still during calibration. Disable it to use fixed steps. The default flick cast moves quickly after confirming the fish in the casting view, then checks the landing point. Choose gradual adjustment for smaller steps.
 
+After 6.5 seconds of waiting for a bite, background checks look for fish near the landing point. Five consecutive empty checks trigger early retrieval. Dim water gets a second, brighter check. Very dark scenes and unknown landing points retain the normal timeout.
+
 Set sunrise and sunset to the active daylight settings on the in-game weather clock (07:00 and 16:00 by default). Line detection adapts to server time at each step. Detailed logs show the sampling rate and mean capture and detection times on a bite or timeout. On a bite they also show click duration, including the button hold.
 
 The task equips the rod, tilts the camera down and turns toward the water. The character runs on straight sections, slows at bends and faces confirmed fish before casting. The orange bite icon triggers a single click. Closed loop mode keeps moving in one direction through cover for up to six steps before stopping. Select Open path to turn back at confirmed gaps. By default there is no catch limit and the task stops after ten minutes without a catch. Auto-eating is enabled by default. Place food in the Z slot to restore hunger at zero.
