@@ -66,7 +66,7 @@
   "option.Pond_RouteMode.case.closed": "闭环单向（推荐）",
   "option.Pond_RouteMode.case.open": "开放路线折返",
   "task.pond_loop.label": "人工渔场 · 环线钓鱼",
-  "task.pond_loop.description": "站在白线上，俯视并让前进方向朝屏幕上方。沿线发现鱼影后停步钓鱼，白线中断时原路折返，闭环时持续巡游。",
+  "task.pond_loop.description": "站在白线上或附近空地，让前进方向朝屏幕上方。启动后自动靠近白线，直路无鱼时冲刺，发现鱼影后放慢脚步并瞄准。",
   "option.Pond_MaxCatches.description": "选择钓获目标。无限巡逻仍受无鱼获时限和体力限制。",
   "option.Pond_NoCatchStop.description": "连续指定分钟数没有钓获时停止。每次钓获后重新计时，0 为关闭。",
   "task.fishing_spot.label": "定点自动钓鱼",

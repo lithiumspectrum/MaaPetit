@@ -174,7 +174,7 @@ class FishingAction(CustomAction):
             return False
         max_casts = stop_policy.legacy_max_casts or 20
         cast_hold = max(0.08, min(1.5, float(params.get("cast_hold", 0.35))))
-        bite_timeout = max(8.0, min(40.0, float(params.get("bite_timeout", 18.0))))
+        bite_timeout = max(8.0, min(40.0, float(params.get("bite_timeout", 12.0 if patrol else 18.0))))
         reel_timeout = max(15.0, min(60.0, float(params.get("reel_timeout", 45.0))))
         auto_eat = bool(params.get("auto_eat", True))
         auto_aim = bool(params.get("auto_aim", True))
@@ -525,7 +525,7 @@ class FishingAction(CustomAction):
                             break
                         if patrol and aim_res.status == "cancelled":
                             patrol.aim_cancelled(aim_res.cancel_reason)
-                            runtime.sleep(0.4)
+                            runtime.sleep(0.12)
                             continue
                         if used_coastal_detector and aim_res.status != "stamina":
                             adapt_note = adaptive_tracker.record_aim_outcome(

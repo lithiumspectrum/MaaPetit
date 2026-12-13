@@ -4,11 +4,11 @@ Use the preset tabs for coastal, canal and stationary fishing. For constructed p
 
 ## Fish farm loop fishing
 
-Stand on a continuous white line on a dirt path beside the ponds. Avoid forks. Zoom out, look down and point the route toward the top of the screen. Keep the game in the foreground.
+Stand on or near a continuous white line on a dirt path beside the ponds. Start on the same level with a clear path to the line. Avoid forks. Zoom out, look down and point the route toward the top of the screen. Keep the game in the foreground.
 
 Automatic pitch calibration moves the camera up and down at startup and returns to the steepest downward view. Keep the mouse still during calibration. Disable it to use fixed steps. The default flick cast moves quickly after confirming the fish in the casting view, then checks the landing point. Choose gradual adjustment for smaller steps.
 
-After 6.5 seconds of waiting for a bite, background checks look for fish near the landing point. Five consecutive empty checks trigger early retrieval. Dim water gets a second, brighter check. Very dark scenes and unknown landing points retain the normal timeout.
+The character takes longer strides on clear straight paths and slows near fish or bends. The default bite timeout is 12 seconds. After 4 seconds of waiting for a bite, background checks look for fish near the landing point. Five consecutive empty checks trigger early retrieval. Dim water gets a second, brighter check. Very dark scenes and unknown landing points retain the normal timeout.
 
 Set sunrise and sunset to the active daylight settings on the in-game weather clock (07:00 and 16:00 by default). Line detection adapts to server time at each step. Detailed logs show the sampling rate and mean capture and detection times on a bite or timeout. On a bite they also show click duration, including the button hold.
 

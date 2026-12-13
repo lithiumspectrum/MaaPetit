@@ -442,16 +442,16 @@ def test_pond_escape_requires_five_fresh_checks_and_resets():
     frame = np.zeros((720, 1280, 3), np.uint8)
     assert not PondEscapeWatch(None, pool).check(frame, 12, 0)
     watch = PondEscapeWatch((758, 226), pool)
-    assert not watch.check(frame, 6.4, 0)
+    assert not watch.check(frame, 3.9, 0)
     pool.submit.assert_not_called()
-    assert not watch.check(frame, 6.5, 0)
-    assert not watch.check(frame, 7.3, 0)
+    assert not watch.check(frame, 4.0, 0)
+    assert not watch.check(frame, 4.3, 0)
     assert pool.submit.call_count == 1
     watch.pending.set_result(True)
-    assert not watch.check(frame, 7.4, 0)
+    assert not watch.check(frame, 4.5, 0)
     assert watch.misses == 1
     watch.pending.set_result(False)
-    assert not watch.check(frame, 8.2, 0)
+    assert not watch.check(frame, 5.0, 0)
     assert watch.misses == 0
     watch.reset()
     assert watch.pending is None
@@ -460,3 +460,59 @@ def test_pond_escape_requires_five_fresh_checks_and_resets():
         assert not watch.check(frame, now, 0)
         watch.pending.set_result(True)
         assert watch.check(frame, now + .1, 0) == (i == 4)
+
+
+def test_sprint_requires_line_beyond_bend():
+    from maapetit.agent.pond import clear_runway
+
+    assert clear_runway(mask([(640, 450), (1000, 450)]), (1, 0))
+    assert not clear_runway(mask([(640, 450), (810, 450), (810, 100)]), (1, 0))
+    assert not clear_runway(mask([(640, 450), (760, 450)]), (1, 0))
+
+
+def test_clear_drop_retracts_after_six_seconds():
+    from concurrent.futures import Future
+    from unittest.mock import Mock
+    from maapetit.agent.pond import PondEscapeWatch
+
+    pool = Mock()
+    pool.submit.side_effect = lambda *args: Future()
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    watch = PondEscapeWatch((640, 300), pool)
+    for i in range(5):
+        t = 4.0 + .5 * i
+        assert not watch.check(frame, t, 0)
+        watch.pending.set_result(True)
+        assert watch.check(frame, t + .1, 0) == (i == 4)
+
+
+def test_startup_approach_needs_clear_ground():
+    from maapetit.agent.pond import approach_line
+
+    frame = np.full((720, 1280, 3), (48, 130, 74), np.uint8)
+    stripe = mask([(860, 180), (860, 650)])
+    approach = approach_line(frame, stripe)
+    assert approach and approach[0][0] > .99
+    assert approach_line(frame, mask([(640, 180), (640, 650)])) is None
+    frame[:, 710:790] = (93, 68, 16)
+    assert approach_line(frame, stripe) is None
+    assert approach_line(frame, np.zeros_like(stripe)) is None
+
+
+def test_empty_path_sprints_and_fish_slowdown_survives_one_miss(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    patrol = pond.PondPatrol((1, 0), steps=10)
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    stripe = mask([(640, 450), (1020, 450)])
+    monkeypatch.setattr(patrol, "read_line", lambda f: (stripe, (1, 0), False))
+    fish = pond.FishShadow(989, 420, 700, .88, (970, 405, 38, 30), 349, False, "ai_fish")
+    monkeypatch.setattr(pond, "pond_fish", Mock(side_effect=[[], [fish], [], []]))
+    move = Mock()
+    monkeypatch.setattr(pond, "walk", move)
+    for _ in range(4):
+        patrol.previous_scene = None
+        patrol.advance(Mock(stopped=False), Mock(), frame, 0)
+    assert [c.kwargs["run"] for c in move.call_args_list] == [True, False, False, True]
+    assert move.call_args_list[1].kwargs["short"]

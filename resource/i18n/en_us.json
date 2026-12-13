@@ -66,7 +66,7 @@
   "option.Pond_RouteMode.case.closed": "Closed loop (one way)",
   "option.Pond_RouteMode.case.open": "Open path (turn back)",
   "task.pond_loop.label": "Fish farm · Loop fishing",
-  "task.pond_loop.description": "Look down with the white line pointing up the screen. Stop to fish at shadows, turn back at gaps and follow closed loops continuously.",
+  "task.pond_loop.description": "Start on or near the white line with the route pointing up the screen. Approach the line automatically, sprint on clear straights and slow down to aim at fish.",
   "option.Pond_MaxCatches.description": "Choose a catch target. Unlimited patrol still respects stamina and idle limits.",
   "option.Pond_NoCatchStop.description": "Stop after this many minutes without a catch. Each catch resets the timer. Set 0 to disable.",
   "task.fishing_spot.label": "Spot Auto-Fishing",
