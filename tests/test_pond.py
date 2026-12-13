@@ -323,7 +323,7 @@ def test_pitch_startup(auto, success, stopped, fallback):
         assert fixed.called == fallback
 
 
-def test_distant_fish_slows_patrol_and_can_be_cast_at_closest_point(monkeypatch):
+def test_distant_fish_slows_patrol_but_cannot_be_cast_at_closest_point(monkeypatch):
     from unittest.mock import Mock
     from maapetit.agent import pond
 
@@ -335,7 +335,7 @@ def test_distant_fish_slows_patrol_and_can_be_cast_at_closest_point(monkeypatch)
     monkeypatch.setattr(pond, "get_fish_detector", lambda: detector)
     fish, = pond.pond_fish(frame)
     assert not pond.ready_to_cast(fish, (1, 0))
-    assert pond.ready_to_cast(fish, (0, 1))
+    assert not pond.ready_to_cast(fish, (0, 1))
     assert pond.water_turn(frame, (0, 1), fish) == 90
     assert pond.water_turn(frame, (1, 0), fish) == 0
     patrol = pond.PondPatrol((1, 0), steps=8, straight=4)
@@ -424,7 +424,7 @@ def test_empty_drop_checks_dark_water_and_keeps_weak_fish(monkeypatch):
     assert not pond.empty_drop(frame, (600, 260))
     frame[:, ::2] = 90
     distant = Mock(box=(100, 250, 38, 20))
-    nearby = Mock(box=(715, 245, 70, 30))
+    nearby = Mock(box=(685, 245, 70, 30))
     model.detect.side_effect = [[distant], [nearby], [], []]
     assert not pond.empty_drop(frame, (600, 260))
     assert pond.empty_drop(frame, (600, 260))
@@ -432,7 +432,7 @@ def test_empty_drop_checks_dark_water_and_keeps_weak_fish(monkeypatch):
     assert not pond.empty_drop(frame, (600, 260))
 
 
-def test_pond_escape_requires_five_fresh_checks_and_resets():
+def test_pond_escape_requires_three_fresh_checks_and_resets():
     from concurrent.futures import Future
     from unittest.mock import Mock
     from maapetit.agent.pond import PondEscapeWatch
@@ -442,7 +442,7 @@ def test_pond_escape_requires_five_fresh_checks_and_resets():
     frame = np.zeros((720, 1280, 3), np.uint8)
     assert not PondEscapeWatch(None, pool).check(frame, 12, 0)
     watch = PondEscapeWatch((758, 226), pool)
-    assert not watch.check(frame, 3.9, 0)
+    assert not watch.check(frame, 1.7, 0)
     pool.submit.assert_not_called()
     assert not watch.check(frame, 4.0, 0)
     assert not watch.check(frame, 4.3, 0)
@@ -455,11 +455,11 @@ def test_pond_escape_requires_five_fresh_checks_and_resets():
     assert watch.misses == 0
     watch.reset()
     assert watch.pending is None
-    for i in range(5):
+    for i in range(3):
         now = 9.0 + i * .75
         assert not watch.check(frame, now, 0)
         watch.pending.set_result(True)
-        assert watch.check(frame, now + .1, 0) == (i == 4)
+        assert watch.check(frame, now + .1, 0) == (i == 2)
 
 
 def test_sprint_requires_line_beyond_bend():
@@ -470,7 +470,7 @@ def test_sprint_requires_line_beyond_bend():
     assert not clear_runway(mask([(640, 450), (760, 450)]), (1, 0))
 
 
-def test_clear_drop_retracts_after_six_seconds():
+def test_clear_drop_retracts_within_three_seconds():
     from concurrent.futures import Future
     from unittest.mock import Mock
     from maapetit.agent.pond import PondEscapeWatch
@@ -479,11 +479,11 @@ def test_clear_drop_retracts_after_six_seconds():
     pool.submit.side_effect = lambda *args: Future()
     frame = np.zeros((720, 1280, 3), np.uint8)
     watch = PondEscapeWatch((640, 300), pool)
-    for i in range(5):
-        t = 4.0 + .5 * i
+    for i in range(3):
+        t = 1.8 + .35 * i
         assert not watch.check(frame, t, 0)
         watch.pending.set_result(True)
-        assert watch.check(frame, t + .1, 0) == (i == 4)
+        assert watch.check(frame, t + .1, 0) == (i == 2)
 
 
 def test_startup_approach_needs_clear_ground():
@@ -507,7 +507,7 @@ def test_empty_path_sprints_and_fish_slowdown_survives_one_miss(monkeypatch):
     frame = np.zeros((720, 1280, 3), np.uint8)
     stripe = mask([(640, 450), (1020, 450)])
     monkeypatch.setattr(patrol, "read_line", lambda f: (stripe, (1, 0), False))
-    fish = pond.FishShadow(989, 420, 700, .88, (970, 405, 38, 30), 349, False, "ai_fish")
+    fish = pond.FishShadow(1020, 420, 700, .88, (1001, 405, 38, 30), 380, False, "ai_fish")
     monkeypatch.setattr(pond, "pond_fish", Mock(side_effect=[[], [fish], [], []]))
     move = Mock()
     monkeypatch.setattr(pond, "walk", move)
@@ -516,3 +516,108 @@ def test_empty_path_sprints_and_fish_slowdown_survives_one_miss(monkeypatch):
         patrol.advance(Mock(stopped=False), Mock(), frame, 0)
     assert [c.kwargs["run"] for c in move.call_args_list] == [True, False, False, True]
     assert move.call_args_list[1].kwargs["short"]
+
+
+@pytest.mark.parametrize("brightness", [140, 230])
+def test_sand_marker_requires_incoming_stripe_and_alignment(brightness):
+    from maapetit.agent.pond import marker_distance
+
+    hsv = np.zeros((720, 1280, 3), np.uint8)
+    hsv[570:640, 590:690] = (22, 145, brightness)
+    frame = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    assert marker_distance(frame, (0, 1)) is None
+    frame[460:566, 630:650] = 185
+    assert marker_distance(frame, (0, 1)) == pytest.approx(155, abs=1)
+    assert marker_distance(frame, (0, -1)) is None
+    assert marker_distance(frame, (1, 0)) is None
+    frame[570:640:6] = 0
+    assert marker_distance(frame, (0, 1)) is None
+
+
+def test_marked_route_requires_confirmation_before_turning(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[570:640, 590:690] = (90, 190, 230)
+    frame[460:566, 630:650] = 185
+    patrol = pond.PondPatrol((0, 1), steps=10, closed=False, marked=True)
+    runtime = Mock(stopped=False)
+    runtime.capture.side_effect = [np.zeros_like(frame), frame]
+    move = Mock()
+    monkeypatch.setattr(pond, "walk", move)
+    monkeypatch.setattr(pond, "pond_fish", lambda f: [])
+    monkeypatch.setattr(patrol, "read_line", lambda f: (mask([(0, 660), (1280, 660)]), (1, 0), False))
+    patrol.advance(runtime, Mock(), frame, 0)
+    move.assert_not_called()
+    patrol.advance(runtime, Mock(), frame, 0)
+    assert patrol.heading == (0, -1)
+    move.assert_called_once()
+    patrol.advance(runtime, Mock(), np.zeros_like(frame), 0)
+    assert move.call_count == 1
+
+
+def test_return_to_visible_line_after_departure(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    patrol = pond.PondPatrol(steps=42, lost=4, probes=6, attempts=2)
+    frame = np.full((720, 1280, 3), (48, 130, 74), np.uint8)
+    stripe = mask([(1120, 180), (1120, 650)])
+    monkeypatch.setattr(patrol, "read_line", lambda f: (stripe, None, False))
+    move = Mock()
+    monkeypatch.setattr(pond, "walk", move)
+    patrol.advance(Mock(stopped=False), Mock(), frame, 0)
+    assert move.call_args.args[1][0] > .99
+    assert patrol.heading == (0, -1)
+    assert patrol.attempts == patrol.probes == patrol.lost == 0
+    assert patrol.approach_steps == 1
+
+
+def test_cast_limit_is_checked_again_after_turn(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    fish = pond.FishShadow(640, 150, 700, .90, (620, 135, 40, 30), 300)
+    assert pond.ready_to_cast(fish, (0, -1))
+    far = pond.FishShadow(640, 149, 700, .90, (620, 134, 40, 30), 301)
+    assert not pond.ready_to_cast(far, (0, -1))
+    patrol = pond.PondPatrol(steps=8)
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    stripe = mask([(640, 0), (640, 720)])
+    monkeypatch.setattr(patrol, "read_line", lambda f: (stripe, (0, -1), False))
+    monkeypatch.setattr(pond, "pond_fish", Mock(side_effect=[[fish], [fish], [far]]))
+    monkeypatch.setattr(pond, "walk", Mock())
+    runtime = Mock(stopped=False)
+    runtime.capture.return_value = frame
+    assert patrol.advance(runtime, Mock(), frame, 0) is None
+    assert patrol.target is None
+
+
+def test_balanced_water_keeps_view_with_fish_on_one_side():
+    from maapetit.agent import pond
+
+    frame = np.full((720, 1280, 3), (93, 68, 16), np.uint8)
+    fish = pond.FishShadow(910, 450, 700, .90, (890, 435, 40, 30), 270)
+    assert pond.water_turn(frame, (0, -1), fish) == 0
+
+
+def test_overshot_bend_needs_two_distinct_exits():
+    incoming = mask([(0, 450), (580, 450)])
+    assert next_heading(incoming, (0.99, -0.17)) is None
+    bend = mask([(0, 450), (580, 450), (610, 719)])
+    direction = next_heading(bend, (0.99, -0.17))
+    assert direction and direction[1] > 0.9
+
+
+def test_dim_white_lower_exit_with_brown_soil():
+    from maapetit.agent.pond import shaded_rail
+
+    hsv = np.zeros((720, 1280, 3), np.uint8)
+    hsv[500:, 535:625] = (18, 165, 120)
+    hsv[500:, 570:590] = (37, 32, 168)
+    rail = shaded_rail(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))
+    assert np.count_nonzero(rail[550:680, 570:590]) > 1800
+    hsv[500:, 535:570] = hsv[500:, 590:625] = (58, 208, 120)
+    grass = shaded_rail(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))
+    assert not np.any(grass[550:680, 570:590])

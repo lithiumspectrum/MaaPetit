@@ -8,11 +8,13 @@ Stand on or near a continuous white line on a dirt path beside the ponds. Start 
 
 Automatic pitch calibration moves the camera up and down at startup and returns to the steepest downward view. Keep the mouse still during calibration. Disable it to use fixed steps. The default flick cast moves quickly after confirming the fish in the casting view, then checks the landing point. Choose gradual adjustment for smaller steps.
 
-The character takes longer strides on clear straight paths and slows near fish or bends. The default bite timeout is 12 seconds. After 4 seconds of waiting for a bite, background checks look for fish near the landing point. Five consecutive empty checks trigger early retrieval. Dim water gets a second, brighter check. Very dark scenes and unknown landing points retain the normal timeout.
+The character takes longer strides on clear straight paths and slows near fish or bends. The task only aims within 80% of the estimated casting radius and checks the distance again after turning. If the character strays, it walks back to a visible stripe over clear ground. The default bite timeout is 12 seconds. After 1.8 seconds of waiting for a bite, background checks look for fish near the landing point. Three consecutive empty checks trigger early retrieval. Dim water gets a second, brighter check. Very dark scenes and unknown landing points retain the normal timeout.
 
 Set sunrise and sunset to the active daylight settings on the in-game weather clock (07:00 and 16:00 by default). Line detection adapts to server time at each step. Detailed logs show the sampling rate and mean capture and detection times on a bite or timeout. On a bite they also show click duration, including the button hold.
 
 The task equips the rod, tilts the camera down and turns toward the water. The character runs on straight sections, slows at bends and faces confirmed fish before casting. The orange bite icon triggers a single click. Closed loop mode keeps moving in one direction through cover for up to six steps before stopping. Select Open path to turn back at confirmed gaps. By default there is no catch limit and the task stops after ten minutes without a catch. Auto-eating is enabled by default. Place food in the Z slot to restore hunger at zero.
+
+For **Turn at sand markers**, place one plain sand tile immediately beyond each end of the stripe. Start on the stripe facing along it. The character slows near a marker and reverses before it after two matching frames. At gaps such as wooden ramps, the character continues for up to six steps. The camera turns toward a single bank and stays steady when there is similar water coverage on both sides. The task checks both sides for fish.
 
 Dim lines are checked against the surrounding soil and local brightness. Two misses on a similar nearby shadow trigger faster bite detection for up to two more casts. Catching a fish, switching targets or moving resets the sampling rate.
 

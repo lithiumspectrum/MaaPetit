@@ -363,6 +363,13 @@
           "pipeline_override": {
             "MaaPetit_Pond": {"custom_action_param": {"route_mode": "open"}}
           }
+        },
+        {
+          "name": "marked",
+          "label": "$option.Pond_RouteMode.case.marked",
+          "pipeline_override": {
+            "MaaPetit_Pond": {"custom_action_param": {"route_mode": "marked"}}
+          }
         }
       ]
     },

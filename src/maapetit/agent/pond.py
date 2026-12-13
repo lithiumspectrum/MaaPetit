@@ -17,6 +17,11 @@ from .tree_chopping_vision import PLAYER_TILE_CENTER_XY
 
 Vector = tuple[float, float]
 
+# Estimated reach in ground-plane pixels at 720p and maximum downward pitch.
+CAST_RADIUS = 375.0
+CAST_LIMIT = 0.8 * CAST_RADIUS
+EMPTY_CHECKS = 3
+
 
 def prepare_pitch(runtime, adapter, *, auto: bool) -> bool:
     from .action.tree_chopping import _pitch_to_top_down
@@ -75,7 +80,7 @@ def empty_drop(frame: Frame, drop: tuple[int, int]) -> bool:
             left, top, width, height = hit.box
             dx = max(left-x, x-left-width, 0)
             dy = max(top-y, y-top-height, 0)
-            if hypot(dx, dy) <= 130:
+            if hypot(dx, dy) <= 95:
                 return True
         return False
 
@@ -103,7 +108,7 @@ class PondEscapeWatch:
         self.misses = 0
 
     def check(self, frame: Frame, now: float, start: float) -> bool:
-        if self.drop is None or now - start < 4.0:
+        if self.drop is None or now - start < 1.8:
             return False
         if self.pending is not None:
             if not self.pending.done():
@@ -111,9 +116,9 @@ class PondEscapeWatch:
             empty = self.pending.result()
             self.pending = None
             self.misses = self.misses + 1 if empty and now - self.last_sample < 1.5 else 0
-            if self.misses >= 5:
+            if self.misses >= EMPTY_CHECKS:
                 return True
-        if now - self.last_sample >= 0.5:
+        if now - self.last_sample >= 0.30:
             if now - self.last_sample >= 1.5:
                 self.misses = 0
             self.last_sample = now
@@ -130,18 +135,24 @@ def fish_offset(fish: FishShadow, direction: Vector) -> Vector:
 
 
 def ready_to_cast(fish: FishShadow, direction: Vector) -> bool:
-    # Keep the old close range. At the nearest point on a bend a lateral fish
-    # may never cross that radius, so let the strict reticle verify the cast.
-    along, across = fish_offset(fish, direction)
-    return fish.dist_to_player <= 310 or (
-        fish.peak_contrast >= 0.60 and abs(along) <= 95 and abs(across) <= 375
-    )
+    return hypot(*fish_offset(fish, direction)) <= CAST_LIMIT
+
+
+def castable_fish(frame: Frame) -> list[FishShadow]:
+    """Apply the same reach limit to the final reticle check."""
+    return [fish for fish in pond_fish(frame) if ready_to_cast(fish, (0, -1))]
 
 
 def shaded_rail(frame: Frame) -> Frame:
-    """Recover dim cyan paint only where a thin bright ridge has soil on both sides."""
+    """Recover dim cyan and white paint only where a thin bright ridge has soil on both sides."""
     line, soil, hsv = segment_line_route(frame)
     cyan = cv2.inRange(hsv, (88, 56, 130), (118, 184, 255))
+    # At maximum pitch the lower part of the road fades to grey-green.
+    # Only extend the white range below the feet, outside the corner HUD.
+    lower = hsv[465:, 320:960]
+    cyan[465:, 320:960] = cv2.bitwise_or(
+        cyan[465:, 320:960], cv2.inRange(lower, (0, 0, 118), (179, 68, 255)),
+    )
     kernel = np.ones((LINE_TOPHAT_KERNEL_PX, LINE_TOPHAT_KERNEL_PX), np.uint8)
     ridge = cv2.morphologyEx(hsv[:, :, 2], cv2.MORPH_TOPHAT, kernel)
     k = LINE_FLANK_PX
@@ -151,7 +162,9 @@ def shaded_rail(frame: Frame) -> Frame:
         before = cv2.dilate(soil, brush, anchor=(0, 0))
         after = cv2.dilate(soil, brush, anchor=(shape[1]-1, shape[0]-1))
         flank = cv2.bitwise_or(flank, cv2.bitwise_and(before, after))
-    cyan[(ridge < LINE_TOPHAT_MIN) | (flank == 0)] = 0
+    weak = ridge < LINE_TOPHAT_MIN
+    weak[465:, 320:960] = ridge[465:, 320:960] < 30
+    cyan[weak | (flank == 0)] = 0
     return cv2.bitwise_or(line, cyan)
 
 
@@ -191,10 +204,16 @@ def next_heading(mask: Frame, previous: Vector) -> Vector | None:
                 continue
             unit = float(vx/length), float(vy/length)
             score = unit[0]*previous[0] + unit[1]*previous[1]
-            if score > -0.18:
-                candidates.append((score, unit))
+            candidates.append((score, unit))
     if candidates:
-        return max(candidates)[1]
+        score, unit = max(candidates)
+        # After overshooting a bend both exits can lie behind the avatar.
+        # Accept the sharper turn only when the incoming branch is distinct.
+        if score > -0.18 or (score > -0.72 and any(
+            other < -0.78 and unit[0]*vx + unit[1]*vy < 0.55
+            for other, (vx, vy) in candidates
+        )):
+            return unit
     # A tree can hide a straight section. Require road evidence on BOTH
     # sides of the player, aligned with the last measured direction.
     yy, xx = np.nonzero(mask)
@@ -255,7 +274,9 @@ def water_turn(frame: Frame, direction: Vector, sighting: FishShadow | None = No
     near = (np.abs(along) < 190) & (np.abs(across) < 350)
     right = np.count_nonzero(near & (across > 90))
     left = np.count_nonzero(near & (across < -90))
-    if max(right, left) < 460 or max(right, left) < 1.45 * min(right, left):
+    if min(right, left) >= 460 and max(right, left) < 1.45 * min(right, left):
+        return 0.0
+    if max(right, left) < 460:
         if sighting is None or sighting.peak_contrast < 0.70:
             return 0.0
         ahead, lateral = fish_offset(sighting, direction)
@@ -275,12 +296,45 @@ def rotate_heading(direction: Vector, angle: float) -> Vector:
     return x*cos(a) + y*sin(a), y*cos(a) - x*sin(a)
 
 
-def approach_line(frame: Frame, mask: Frame) -> tuple[Vector, float] | None:
+def marker_distance(frame: Frame, heading: Vector) -> float | None:
+    """Find a sand tile ahead with a white stripe ending on its near side."""
+    x, y = PLAYER_TILE_CENTER_XY
+    u, v = heading
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    sand = cv2.inRange(hsv, (14, 85, 165), (27, 195, 255))
+    sand = cv2.bitwise_or(sand, cv2.inRange(hsv, (20, 85, 105), (27, 165, 164)))
+    sand = cv2.morphologyEx(sand, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    distances = []
+    for contour in cv2.findContours(sand, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        if cv2.contourArea(contour) < 900:
+            continue
+        (cx, cy), sides, _ = cv2.minAreaRect(contour)
+        a, b = sorted(sides)
+        if a < 25 or b > 140 or b > 2.65*a or cv2.contourArea(contour) < 0.65*a*b:
+            continue
+        dx, dy = (cx-x)/1.22, cy-y
+        distance = dx*u + dy*v
+        if not 65 < distance < 350 or abs(dx*v - dy*u) > 55:
+            continue
+        patch = hsv[round(cy)-9:round(cy)+9, round(cx)-9:round(cx)+9, 2]
+        if patch.std() > 15 or (abs(cx-x) < 62 and 290 < cy < 455):
+            continue
+        # Use the raw stripe here. The route mask hides pixels near the avatar.
+        length = hypot(dx, dy)
+        for offset in range(20, 82, 6):
+            px, py = round(cx-1.22*dx*offset/length), round(cy-dy*offset/length)
+            roi = hsv[max(0, py-7):py+8, max(0, px-10):px+11]
+            if np.count_nonzero((roi[:, :, 1] < 62) & (roi[:, :, 2] > 125)) >= 48:
+                distances.append(distance)
+                break
+    return min(distances, default=None)
+
+
+def approach_line(frame: Frame, mask: Frame, heading: Vector | None = None) -> tuple[Vector, float] | None:
     """Find a nearby continuous stripe with a visible ground corridor to it."""
     x, y = PLAYER_TILE_CENTER_XY
     count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
-    best = None
-    distance = 360.0
+    candidates = []
     for i in range(1, count):
         left, top, w, h, area = map(int, stats[i])
         if max(w, h) < 75 or area < 350:
@@ -291,23 +345,35 @@ def approach_line(frame: Frame, mask: Frame) -> tuple[Vector, float] | None:
         j = int(np.argmin(radii))
         if radii[j] <= 55:
             return None
-        if radii[j] < distance:
-            distance = float(radii[j])
-            best = float(dx[j]/distance), float(dy[j]/distance)
-    if best is None:
-        return None
-    u, v = best
+        if heading is not None:
+            u, v = heading
+            # A stripe ending directly behind us is often the entry to a ramp.
+            # Only correct a lateral displacement, preserving travel direction.
+            if abs(dx[j]*v - dy[j]*u) < 50 or np.ptp(dx*u + dy*v) < 50:
+                continue
+        distance = float(radii[j])
+        vector = float(dx[j]/distance), float(dy[j]/distance)
+        candidates.append((distance, vector))
+    for distance, vector in sorted(candidates):
+        if clear_approach(frame, vector, distance):
+            return vector, distance
+    return None
+
+
+def clear_approach(frame: Frame, vector: Vector, distance: float) -> bool:
+    x, y = PLAYER_TILE_CENTER_XY
+    u, v = vector
     # Sample the intervening terrain. Do not infer a crossing past water,
     # exposed cliff faces or a foreground obstruction.
     for t in np.arange(42, distance - 12, 12):
         cx, cy = round(x + 1.22*u*t), round(y + v*t)
         if abs(cx-x) < 38 and y-145 < cy < y+35:
             continue
-        patch = frame[cy-10:cy+11, cx-10:cx+11]
+        patch = frame[max(0, cy-10):cy+11, max(0, cx-10):cx+11]
         ground = cv2.inRange(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV), (8, 35, 32), (76, 255, 255))
         if cv2.countNonZero(_water_mask(patch)) > 60 or cv2.countNonZero(ground) < 220:
-            return None
-    return best, distance
+            return False
+    return True
 
 
 def clear_runway(mask: Frame, direction: Vector) -> bool:
@@ -387,8 +453,10 @@ def lower_exit(frame: Frame) -> Vector | None:
 class PondPatrol:
     heading: Vector = (0.0, -1.0)
     closed: bool = True
+    marked: bool = False
     attempts: int = 0
     lost: int = 0
+    hud_misses: int = 0
     steps: int = 0
     last_catches: int = 0
     previous_scene: Frame | None = None
@@ -469,20 +537,51 @@ class PondPatrol:
         mask, direction, shaded = self.read_line(frame)
         if shaded and direction:
             runtime.log("已通过暗色路面复查找回白线。", detail=True)
-        if not self.steps and self.last_camera < 0 and not self.attempts:
-            approach = approach_line(frame, mask)
-            if approach is not None:
-                vector, distance = approach
-                if self.approach_steps >= 6:
-                    runtime.log("靠近白线后仍未对齐，请检查路面是否被挡。")
-                    self.lost = 5
+        marker = marker_distance(frame, self.heading) if self.marked else None
+        approach = None
+        if marker is None:
+            approach = approach_line(frame, mask, self.heading if self.steps else None)
+        if (self.marked and self.steps and marker is None and approach is None and direction is not None
+                and direction[0]*self.heading[0] + direction[1]*self.heading[1] < 0.55):
+            # A transverse loop just beyond a missed endpoint must not take over.
+            self.lost += 1
+            runtime.log("标记路线前方方向突变，暂停复查白线。", detail=True)
+            runtime.sleep(0.18)
+            return None
+        if marker is not None:
+            direction = self.heading
+            if marker <= 222 and self.steps - self.last_turn >= 3:
+                runtime.sleep(0.09)
+                fresh = runtime.capture()
+                if fresh is None or runtime.stopped:
                     return None
-                self.approach_steps += 1
-                self.previous_scene = scene
-                runtime.log(f"发现附近白线，距离约 {distance:.0f}px，步行靠近（{self.approach_steps}/6）。")
-                walk(adapter, vector, face_only=distance < 95)
-                runtime.sleep(0.16)
+                confirmed = marker_distance(fresh, self.heading)
+                if confirmed is None or abs(confirmed - marker) > 35:
+                    self.lost += 1
+                    return None
+                direction = (-self.heading[0], -self.heading[1])
+                self.heading = direction
+                self.last_turn = self.steps
+                self.retry_view = False
+                self.reset_target()
+                self.straight = self.attempts = self.probes = 0
+                runtime.log("连续两帧确认沙土标记，沿原路折返。")
+        if approach is not None:
+            vector, distance = approach
+            if self.approach_steps >= 12:
+                runtime.log("靠近白线后仍未对齐，请检查路面是否被挡。")
+                self.lost = 5
                 return None
+            self.approach_steps += 1
+            self.reset_target()
+            self.retry_view = False
+            self.attempts = self.probes = self.straight = self.lost = 0
+            self.previous_scene = scene
+            runtime.log(f"发现附近白线，距离约 {distance:.0f}px，步行靠近（{self.approach_steps}/12）。")
+            walk(adapter, vector, face_only=distance < 95)
+            runtime.sleep(0.16)
+            return None
+        self.approach_steps = 0
         if direction is None and not self.steps and self.last_camera < 0:
             # A restart after casting can leave both visible exits below the feet.
             direction = next_heading(mask, (1.0, 0.0)) or next_heading(mask, (-1.0, 0.0))
@@ -497,11 +596,11 @@ class PondPatrol:
             if exit_vector:
                 direction = exit_vector
                 self.probes = 0
-            elif self.closed:
+            elif self.closed or self.marked:
                 if self.steps and self.probes < 6:
                     self.probes += 1
                     direction = self.heading
-                    runtime.log(f"闭环白线被挡，保持方向通过（{self.probes}/6）。", detail=True)
+                    runtime.log(f"白线被挡，保持方向通过（{self.probes}/6）。", detail=True)
             elif (self.steps and self.probes < 4 and (aligned or self.probes)
                   and canopy_ahead(frame, self.heading)):
                 direction = self.heading
@@ -550,16 +649,18 @@ class PondPatrol:
                 return None
         approaching = [f for f in seen if fish_offset(f, direction)[0] > 0]
         nearest = min(approaching or seen, key=lambda f: f.dist_to_player, default=None)
-        if approaching or any(f.dist_to_player <= 310 for f in seen):
+        if any(hypot(*fish_offset(f, direction)) <= CAST_LIMIT + 95 for f in seen):
             # Keep walking through a single missed detection while closing in.
             self.slow_until = self.steps + 1
-        slow = self.steps <= self.slow_until
-        short = slow and any(f.dist_to_player <= 390 for f in approaching)
+        slow = self.steps <= self.slow_until or marker is not None
+        short = marker is not None or any(
+            hypot(*fish_offset(f, direction)) <= CAST_LIMIT + 35 for f in approaching
+        )
         if self.attempts < (4 if self.rapid else 2):
             fish = [f for f in seen if ready_to_cast(f, direction)]
             if not fish and nearest is not None:
                 runtime.log(
-                    f"远处鱼影 ({nearest.cx:.0f}, {nearest.cy:.0f})，距离 {nearest.dist_to_player:.0f}px，"
+                    f"远处鱼影 ({nearest.cx:.0f}, {nearest.cy:.0f})，地面距离 {hypot(*fish_offset(nearest, direction)):.0f}px，抛竿上限 {CAST_LIMIT:.0f}px，"
                     f"置信度 {nearest.peak_contrast:.2f}，{'减速接近' if slow else '沿线观察'}。",
                     detail=True,
                 )
@@ -567,13 +668,13 @@ class PondPatrol:
                 runtime.sleep(0.10)
                 second = runtime.capture()
                 if second is not None:
-                    confirmed = [b for b in pond_fish(second)
+                    confirmed = [b for b in castable_fish(second)
                                  if any(hypot(a.cx-b.cx, a.cy-b.cy) < 55 for a in fish)]
                     if not confirmed and not runtime.stopped:
                         runtime.sleep(0.06)
                         retry = runtime.capture()
                         if retry is not None:
-                            confirmed = [b for b in pond_fish(retry)
+                            confirmed = [b for b in castable_fish(retry)
                                          if any(hypot(a.cx-b.cx, a.cy-b.cy) < 65 for a in fish)]
                     if not confirmed:
                         runtime.log("环线鱼影未通过连续帧复核，继续巡线。", detail=True)
@@ -592,7 +693,7 @@ class PondPatrol:
                         fresh = runtime.capture()
                         if fresh is None or runtime.stopped:
                             return None
-                        nearby = [f for f in pond_fish(fresh)
+                        nearby = [f for f in castable_fish(fresh)
                                   if hypot(f.cx-target.cx, f.cy-target.cy) < 95]
                         self.target = min(
                             nearby, key=lambda f: hypot(f.cx-target.cx, f.cy-target.cy), default=None,
@@ -601,7 +702,7 @@ class PondPatrol:
                             runtime.log("转身后未在原鱼影附近找到目标，重新观察。", detail=True)
                             self.reset_target()
                         return self.target
-        if self.steps - self.last_camera >= 4 and not self.probes:
+        if marker is None and self.steps - self.last_camera >= 4 and not self.probes:
             angle = water_turn(frame, direction, nearest)
             if angle:
                 self.turn_camera(runtime, adapter, direction, angle)

@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import assert_never
 
 from maapetit.agent.coastal_ai import get_fish_detector
-from maapetit.agent.pond import PondEscapeWatch, PondPatrol, cancel_bank, pond_fish, prepare_pitch
+from maapetit.agent.pond import PondEscapeWatch, PondPatrol, cancel_bank, castable_fish, prepare_pitch
 from maapetit.agent.tree_chopping_line import parse_sun_hours
 from maapetit.agent.fish_rarity import lookup_species_rarity
 from maa.custom_action import CustomAction
@@ -160,7 +160,8 @@ class FishingAction(CustomAction):
         params = parse_custom_param(argv.custom_action_param)
         # PI option overrides may replace the complete custom_action_param.
         is_pond = getattr(argv, "node_name", "") == "MaaPetit_Pond" or params.get("pond_loop")
-        patrol = PondPatrol(closed=params.get("route_mode") != "open") if is_pond else None
+        route = params.get("route_mode")
+        patrol = PondPatrol(closed=route not in ("open", "marked"), marked=route == "marked") if is_pond else None
         flick_cast = patrol is not None and params.get("cast_strategy", "flick_cast") == "flick_cast"
         if patrol:
             patrol.sunrise, patrol.sunset, valid_hours = parse_sun_hours(params.get("sunrise"), params.get("sunset"))
@@ -270,7 +271,7 @@ class FishingAction(CustomAction):
                 if not prepare_pitch(runtime, adapter, auto=bool(params.get("auto_pitch", True))):
                     return False
                 runtime.log("环线抛竿策略为" + ("甩狙。" if flick_cast else "落点复核微调。"))
-                runtime.log(f"{'闭环单向' if patrol.closed else '开放路线折返'}：自动转向水面，直路奔跑，自动进食{'开启' if auto_eat else '关闭'}。")
+                runtime.log(f"{'沙土标记折返' if patrol.marked else '闭环单向' if patrol.closed else '开放路线折返'}：自动转向水面，直路奔跑，自动进食{'开启' if auto_eat else '关闭'}。")
             while (
                 (casts < max_casts and loop_steps < max_loop_guards)
                 if stop_policy.uses_legacy_cast_cap
@@ -478,12 +479,16 @@ class FishingAction(CustomAction):
                         target = None
                         if patrol:
                             if not is_idle_hud(vision, pre_frame):
-                                patrol.lost += 1
+                                patrol.hud_misses += 1
+                                if patrol.hud_misses >= 16:
+                                    runtime.log("连续 16 帧无法确认游戏主界面，暂停巡线并停止任务。")
+                                    return False
                                 runtime.sleep(0.25)
-                            else:
-                                target = patrol.advance(runtime, adapter, pre_frame, catches)
+                                continue
+                            patrol.hud_misses = 0
+                            target = patrol.advance(runtime, adapter, pre_frame, catches)
                             if patrol.lost >= 5:
-                                runtime.log("未找到连续的前向白线或游戏界面被遮挡，环线钓鱼停止。")
+                                runtime.log("白线恢复失败，环线钓鱼停止。")
                                 return False
                             if target is None:
                                 continue
@@ -509,7 +514,7 @@ class FishingAction(CustomAction):
                             initial_target=target,
                             fallback_hold_s=cast_hold,
                             target_quality=target_quality,
-                            fish_detector=pond_fish if patrol else _detect_stationary_fish,
+                            fish_detector=castable_fish if patrol else _detect_stationary_fish,
                             direct_first_move=flick_cast,
                             cancel_direction=cancel_bank if patrol else None,
                             verify_fish_before_release=patrol is not None,
@@ -721,7 +726,7 @@ class FishingAction(CustomAction):
                 if isinstance(bite_res, BiteEscaped):
                     exhausted_recoveries = 0
                     _flush_cast_samples("escaped")
-                    runtime.log(f"第 {idx} 竿连续 5 次未发现落点附近的鱼影，提前收竿重寻。")
+                    runtime.log(f"第 {idx} 竿连续多次未发现落点附近的鱼影，提前收竿重寻。")
                     retract_cast_and_wait(runtime, adapter, vision)
                     continue
 
