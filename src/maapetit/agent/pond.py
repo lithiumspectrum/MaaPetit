@@ -376,19 +376,21 @@ def clear_approach(frame: Frame, vector: Vector, distance: float) -> bool:
     return True
 
 
-def clear_runway(mask: Frame, direction: Vector) -> bool:
+def clear_runway(mask: Frame, direction: Vector, *, extended: bool = False) -> bool:
     """Only lengthen a stride when the line continues beyond the steering sample."""
     x, y = PLAYER_TILE_CENTER_XY
     dx, dy = direction
-    for distance in (165, 210):
+    for distance in ((165, 210, 255, 300) if extended else (165, 210)):
         cx, cy = round(x + dx * distance * 1.22), round(y + dy * distance)
+        if not (32 <= cy < mask.shape[0]-32 and 32 <= cx < mask.shape[1]-32):
+            return False
         patch = mask[cy-32:cy+33, cx-32:cx+33]
         if cv2.countNonZero(patch) < 70:
             return False
     return True
 
 
-def walk(adapter, vector: Vector, *, run: bool = False, face_only: bool = False, short: bool = False) -> None:
+def walk(adapter, vector: Vector, *, run: bool = False, face_only: bool = False, short: bool = False, extended: bool = False) -> None:
     from .action.tree_chopping import _release_binding
 
     x, y = vector
@@ -399,7 +401,9 @@ def walk(adapter, vector: Vector, *, run: bool = False, face_only: bool = False,
     adapter.check()
     key = adapter.bindings.get(major[1])
     side = adapter.bindings.get(minor[1])
-    duration = 0.13 if face_only else (0.46 if run else 0.20 if short else 0.31)
+    duration = 0.13 if face_only else (0.20 if short else 0.31)
+    if run:
+        duration = 0.62 if extended else 0.46
     diagonal = duration * minor[0] / major[0] if minor[0] > 0.13 else 0.0
     sprint = adapter.bindings.get("sprint") if run else None
     adapter._down(key)
@@ -471,6 +475,9 @@ class PondPatrol:
     slow_until: int = -1
     misses: int = 0
     target: FishShadow | None = None
+    skipped: FishShadow | None = None
+    last_cancel_step: int = -10
+    resume_aim_step: int = 0
     sunrise: float = lighting.GAME_DEFAULT_SUNRISE_H
     sunset: float = lighting.GAME_DEFAULT_SUNSET_H
 
@@ -507,8 +514,30 @@ class PondPatrol:
                 and 0.45 <= fish.area_px / max(1, prev.area_px) <= 2.2)
 
     def aim_cancelled(self, reason: str | None) -> None:
+        if self.target is not None and self.steps - self.last_cancel_step <= 1:
+            self.resume_aim_step = self.steps + 3
+            self.last_cancel_step = -10
+            self.retry_view = False
+            self.skipped = None
+            self.reset_target()
+            return
+        if self.target is not None:
+            self.last_cancel_step = self.steps
         if reason == "no_reticle" and self.last_reaim_step != self.steps:
             self.retry_view = True
+            self.skipped = None
+        elif reason in ("out_of_range", "target_lost", "timeout", "on_target_miss"):
+            # As in PR #443, move on from an invalid cast. Screen coordinates
+            # are only meaningful until the next camera or movement input.
+            self.skipped = self.target
+            self.reset_target()
+
+    def target_rank(self, fish: FishShadow) -> tuple[bool, float]:
+        # Prefer a confirmed difficult fish, then a short correction near the
+        # middle of the forward view over a large sideways flick.
+        x, y = PLAYER_TILE_CENTER_XY
+        distance = hypot((fish.cx-x)/1.22, fish.cy-y)
+        return not self.matches(fish), distance + 0.28*abs(fish.cx-x)
 
     def turn_camera(self, runtime, adapter, direction: Vector, angle: float) -> None:
         from .action.tree_chopping import YAW_PX_PER_DEG, YAW_CAMERA_SETTLE_S
@@ -566,7 +595,16 @@ class PondPatrol:
                 self.reset_target()
                 self.straight = self.attempts = self.probes = 0
                 runtime.log("连续两帧确认沙土标记，沿原路折返。")
+        # The forward sample already steers towards the stripe. Correct a
+        # small offset in stride instead of repeatedly tapping sideways.
+        trimming = False
+        if approach is not None and self.steps and direction is not None and approach[1] < 95:
+            toward, _ = approach
+            if direction[0]*toward[0] + direction[1]*toward[1] > 0.25:
+                trimming = True
+                approach = None
         if approach is not None:
+            self.skipped = None
             vector, distance = approach
             if self.approach_steps >= 12:
                 runtime.log("靠近白线后仍未对齐，请检查路面是否被挡。")
@@ -578,8 +616,8 @@ class PondPatrol:
             self.attempts = self.probes = self.straight = self.lost = 0
             self.previous_scene = scene
             runtime.log(f"发现附近白线，距离约 {distance:.0f}px，步行靠近（{self.approach_steps}/12）。")
-            walk(adapter, vector, face_only=distance < 95)
-            runtime.sleep(0.16)
+            walk(adapter, vector, short=distance < 95)
+            runtime.sleep(0.09)
             return None
         self.approach_steps = 0
         if direction is None and not self.steps and self.last_camera < 0:
@@ -630,7 +668,16 @@ class PondPatrol:
             self.last_catches = catches
             self.attempts = 0
         # Check reachable fish before rotating away, including short gaps under trees.
-        seen = pond_fish(frame)
+        if self.steps < self.resume_aim_step:
+            runtime.log(f"附近连续两次未能抛竿，沿线再走 {self.resume_aim_step-self.steps} 步重新选鱼。", detail=True)
+            self.slow_until = self.steps
+            seen = []
+        else:
+            seen = pond_fish(frame)
+        blocked = self.skipped
+        self.skipped = None
+        if blocked is not None:
+            seen = [f for f in seen if hypot(f.cx-blocked.cx, f.cy-blocked.cy) > 72]
         if self.retry_view:
             self.retry_view = False
             self.last_reaim_step = self.steps
@@ -649,10 +696,11 @@ class PondPatrol:
                 return None
         approaching = [f for f in seen if fish_offset(f, direction)[0] > 0]
         nearest = min(approaching or seen, key=lambda f: f.dist_to_player, default=None)
-        if any(hypot(*fish_offset(f, direction)) <= CAST_LIMIT + 95 for f in seen):
+        if any(abs(fish_offset(f, direction)[1]) <= CAST_LIMIT + 20
+               and hypot(*fish_offset(f, direction)) <= CAST_LIMIT + 95 for f in approaching):
             # Keep walking through a single missed detection while closing in.
             self.slow_until = self.steps + 1
-        slow = self.steps <= self.slow_until or marker is not None
+        slow = trimming or self.steps <= self.slow_until or marker is not None
         short = marker is not None or any(
             hypot(*fish_offset(f, direction)) <= CAST_LIMIT + 35 for f in approaching
         )
@@ -665,7 +713,7 @@ class PondPatrol:
                     detail=True,
                 )
             if fish:
-                runtime.sleep(0.10)
+                runtime.sleep(0.04)
                 second = runtime.capture()
                 if second is not None:
                     confirmed = [b for b in castable_fish(second)
@@ -681,7 +729,7 @@ class PondPatrol:
                     if confirmed and not runtime.stopped:
                         self.straight = 0
                         self.attempts += 1
-                        target = min(confirmed, key=lambda f: (not self.matches(f), f.dist_to_player))
+                        target = min(confirmed, key=self.target_rank)
                         if not self.matches(target):
                             self.reset_target()
                         x, y = PLAYER_TILE_CENTER_XY
@@ -689,7 +737,7 @@ class PondPatrol:
                         length = max(1.0, hypot(dx, dy))
                         # A short directional tap faces the rod toward the target.
                         walk(adapter, (dx/length, dy/length), face_only=True)
-                        runtime.sleep(0.16)
+                        runtime.sleep(0.10)
                         fresh = runtime.capture()
                         if fresh is None or runtime.stopped:
                             return None
@@ -715,12 +763,16 @@ class PondPatrol:
             not slow and self.straight >= 1 and self.steps - self.last_turn >= 2
             and not self.stalled and clear_runway(mask, direction)
         )
+        extended = (
+            run and self.closed and self.straight >= 2 and not approaching
+            and clear_runway(mask, direction, extended=True)
+        )
         self.heading = direction
         self.steps += 1
         self.attempts = 0
-        pace = "奔跑" if run else "小步接近" if short else "步行"
+        pace = "长直路奔跑" if extended else "奔跑" if run else "小步接近" if short else "步行"
         runtime.log(f"环线第 {self.steps} 步（{pace}），方向 ({direction[0]:.2f}, {direction[1]:.2f})", detail=True)
         self.previous_scene = scene
-        walk(adapter, direction, run=run, short=short)
-        runtime.sleep(0.17 if slow else 0.07 if run else 0.12)
+        walk(adapter, direction, run=run, short=short, extended=extended)
+        runtime.sleep(0.10 if slow else 0.05 if run else 0.08)
         return None

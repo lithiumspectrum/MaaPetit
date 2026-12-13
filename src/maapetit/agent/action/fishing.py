@@ -259,6 +259,9 @@ class FishingAction(CustomAction):
             harvest_note = f"；渔获统计：{harvest_summary}" if harvest_summary else ""
             if patrol:
                 harvest_note = f"；{_quality_summary()}{harvest_note}"
+                elapsed = stop_ctrl.elapsed_seconds()
+                if elapsed >= 60:
+                    harvest_note += f"；有效用时 {elapsed:.0f} 秒，折算 {3600*catches/elapsed:.1f} 条/小时"
             return (
                 f"{title}{ending}{reason_tag}：共抛竿 {casts} 次，完成收竿 {catches} 次"
                 f"{eat_note_end}{fp_note_end}{harvest_note}。"
@@ -512,6 +515,7 @@ class FishingAction(CustomAction):
                             vision,
                             mode="strict" if patrol else "stationary",
                             initial_target=target,
+                            timeout_s=2.8 if patrol and flick_cast else 4.5,
                             fallback_hold_s=cast_hold,
                             target_quality=target_quality,
                             fish_detector=castable_fish if patrol else _detect_stationary_fish,
@@ -539,6 +543,8 @@ class FishingAction(CustomAction):
                             )
                             if adapt_note:
                                 runtime.log(adapt_note, detail=True)
+                        if patrol and aim_res.status in ("hit_cast", "fallback_cast"):
+                            patrol.last_cancel_step = -10
                         if aim_res.status == "hit_cast":
                             hit_casts += 1
                         elif aim_res.status == "fallback_cast":
@@ -894,7 +900,11 @@ class FishingAction(CustomAction):
                     runtime.log(f"已满足自定义停止条件（{reached_reason}），{title}安全收尾。")
                     break
 
-                runtime.sleep(0.55 if (reel_outcome == "caught" and record_harvest) else 0.65)
+                if patrol and reel_outcome == "caught":
+                    # The next patrol iteration verifies idle HUD before moving.
+                    runtime.sleep(0.10)
+                else:
+                    runtime.sleep(0.55 if (reel_outcome == "caught" and record_harvest) else 0.65)
                 if (
                     reel_outcome == "caught"
                     and footprints_vision is not None

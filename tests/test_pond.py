@@ -621,3 +621,103 @@ def test_dim_white_lower_exit_with_brown_soil():
     hsv[500:, 535:570] = hsv[500:, 590:625] = (58, 208, 120)
     grass = shaded_rail(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))
     assert not np.any(grass[550:680, 570:590])
+
+
+def test_small_lateral_offset_keeps_forward_motion(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    frame = np.full((720, 1280, 3), (48, 130, 74), np.uint8)
+    stripe = mask([(730, 120), (730, 680)])
+    patrol = pond.PondPatrol(steps=9, straight=3)
+    monkeypatch.setattr(patrol, "read_line", lambda f: (stripe, (0.6, -0.8), False))
+    monkeypatch.setattr(pond, "pond_fish", lambda f: [])
+    move = Mock()
+    monkeypatch.setattr(pond, "walk", move)
+    patrol.advance(Mock(stopped=False), Mock(), frame, 0)
+    assert patrol.steps == 10 and patrol.approach_steps == 0
+    assert move.call_args.args[1] == (0.6, -0.8)
+    assert not move.call_args.kwargs["run"]
+
+
+def test_extend_stride_only_on_clear_straight_without_approaching_fish(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    stripe = mask([(640, 450), (1100, 450)])
+    bend = mask([(640, 450), (915, 450), (915, 180)])
+    assert pond.clear_runway(bend, (1, 0))
+    assert not pond.clear_runway(bend, (1, 0), extended=True)
+    patrol = pond.PondPatrol((1, 0), steps=9, straight=3)
+    monkeypatch.setattr(patrol, "read_line", lambda f: (stripe, (1, 0), False))
+    far = pond.FishShadow(1150, 320, 800, .90, (1130, 310, 40, 20), 526)
+    monkeypatch.setattr(pond, "pond_fish", Mock(side_effect=[[], [far]]))
+    move = Mock()
+    monkeypatch.setattr(pond, "walk", move)
+    for _ in range(2):
+        patrol.previous_scene = None
+        patrol.advance(Mock(stopped=False), Mock(), frame, 0)
+    assert [call.kwargs["extended"] for call in move.call_args_list] == [True, False]
+
+
+def test_invalid_cast_moves_on_but_keeps_other_candidates(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    bad = pond.FishShadow(830, 300, 800, .90, (810, 290, 40, 20), 242)
+    other = pond.FishShadow(500, 265, 800, .85, (480, 255, 40, 20), 232)
+    patrol = pond.PondPatrol(steps=4, attempts=1, target=bad)
+    patrol.aim_cancelled("out_of_range")
+    assert patrol.skipped == bad
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    stripe = mask([(640, 0), (640, 720)])
+    monkeypatch.setattr(patrol, "read_line", lambda f: (stripe, (0, -1), False))
+    monkeypatch.setattr(pond, "pond_fish", lambda f: [bad, other])
+    monkeypatch.setattr(pond, "walk", Mock())
+    rt = Mock(stopped=False)
+    rt.capture.return_value = frame
+    assert patrol.advance(rt, Mock(), frame, 0) == other
+    assert patrol.skipped is None
+
+
+def test_prefer_centered_fish_unless_retrying_same_fish():
+    from maapetit.agent import pond
+
+    side = pond.FishShadow(900, 395, 800, .9, (880, 385, 40, 20), 266)
+    center = pond.FishShadow(640, 205, 800, .9, (620, 195, 40, 20), 245)
+    patrol = pond.PondPatrol()
+    assert patrol.target_rank(center) < patrol.target_rank(side)
+    patrol.target = side
+    patrol.missed()
+    patrol.missed()
+    assert patrol.target_rank(side) < patrol.target_rank(center)
+
+
+def test_two_cancelled_aims_move_three_steps_before_next_scan(monkeypatch):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    fish = pond.FishShadow(740, 250, 800, .9, (720, 240, 40, 20), 224)
+    patrol = pond.PondPatrol(steps=8, target=fish)
+    patrol.aim_cancelled("timeout")
+    patrol.steps += 1
+    patrol.target = fish
+    patrol.aim_cancelled("no_reticle")
+    assert not patrol.retry_view
+    assert patrol.resume_aim_step == 12
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    stripe = mask([(640, 0), (640, 720)])
+    monkeypatch.setattr(patrol, "read_line", lambda f: (stripe, (0, -1), False))
+    scan = Mock(return_value=[fish])
+    monkeypatch.setattr(pond, "pond_fish", scan)
+    move = Mock()
+    monkeypatch.setattr(pond, "walk", move)
+    rt = Mock(stopped=False)
+    rt.capture.return_value = frame
+    for _ in range(3):
+        patrol.previous_scene = None
+        assert patrol.advance(rt, Mock(), frame, 0) is None
+        assert not move.call_args.kwargs["run"]
+    scan.assert_not_called()
+    assert patrol.advance(rt, Mock(), frame, 0) == fish

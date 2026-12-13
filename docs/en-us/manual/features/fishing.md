@@ -8,7 +8,7 @@ Stand on or near a continuous white line on a dirt path beside the ponds. Start 
 
 Automatic pitch calibration moves the camera up and down at startup and returns to the steepest downward view. Keep the mouse still during calibration. Disable it to use fixed steps. The default flick cast moves quickly after confirming the fish in the casting view, then checks the landing point. Choose gradual adjustment for smaller steps.
 
-The character takes longer strides on clear straight paths and slows near fish or bends. The task only aims within 80% of the estimated casting radius and checks the distance again after turning. If the character strays, it walks back to a visible stripe over clear ground. The default bite timeout is 12 seconds. After 1.8 seconds of waiting for a bite, background checks look for fish near the landing point. Three consecutive empty checks trigger early retrieval. Dim water gets a second, brighter check. Very dark scenes and unknown landing points retain the normal timeout.
+On closed loops, the character takes longer strides when the stripe is clear and no fish are ahead. Small offsets are corrected while moving. The character slows near fish or bends. The task only aims within 80% of the estimated casting radius and checks the distance again after turning. If the character strays, it walks back to a visible stripe over clear ground. The default bite timeout is 12 seconds. After 1.8 seconds of waiting for a bite, background checks look for fish near the landing point. Three consecutive empty checks trigger early retrieval. Dim water gets a second, brighter check. Very dark scenes and unknown landing points retain the normal timeout.
 
 Set sunrise and sunset to the active daylight settings on the in-game weather clock (07:00 and 16:00 by default). Line detection adapts to server time at each step. Detailed logs show the sampling rate and mean capture and detection times on a bite or timeout. On a bite they also show click duration, including the button hold.
 
@@ -16,9 +16,9 @@ The task equips the rod, tilts the camera down and turns toward the water. The c
 
 For **Turn at sand markers**, place one plain sand tile immediately beyond each end of the stripe. Start on the stripe facing along it. The character slows near a marker and reverses before it after two matching frames. At gaps such as wooden ramps, the character continues for up to six steps. The camera turns toward a single bank and stays steady when there is similar water coverage on both sides. The task checks both sides for fish.
 
-Dim lines are checked against the surrounding soil and local brightness. Two misses on a similar nearby shadow trigger faster bite detection for up to two more casts. Catching a fish, switching targets or moving resets the sampling rate.
+Dim lines are checked against the surrounding soil and local brightness. After two canceled aims at the same or adjacent positions, the character walks three steps before scanning again. Two misses on a similar nearby shadow trigger faster bite detection for up to two more casts. Catching a fish, switching targets or moving resets the sampling rate.
 
-The log reports species counts and totals for gold, purple, normal and unidentified catches. History uses the stationary fishing category.
+After one active minute, the final log estimates catches per hour, including search time and excluding pauses when the game loses focus. The log reports species counts and totals for gold, purple, normal and unidentified catches. History uses the stationary fishing category.
 
 ![Coastal Patrol Auto-Fishing preset and options](../../../images/fishing-coastal.png)
 
