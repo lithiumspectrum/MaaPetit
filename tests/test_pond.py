@@ -721,3 +721,33 @@ def test_two_cancelled_aims_move_three_steps_before_next_scan(monkeypatch):
         assert not move.call_args.kwargs["run"]
     scan.assert_not_called()
     assert patrol.advance(rt, Mock(), frame, 0) == fish
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_cross_leafy_gap_without_chasing_entry(monkeypatch, sign):
+    from unittest.mock import Mock
+    from maapetit.agent import pond
+
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[:, 606:995] = (20, 130, 50)
+    frame[:, 606:995:3] = (10, 63, 32)
+    stripe = mask([(0, 505), (605, 505)]) | mask([(995, 505), (1279, 505)])
+    patrol = pond.PondPatrol((sign, 0), steps=18)
+    move = Mock()
+    monkeypatch.setattr(pond, "walk", move)
+    monkeypatch.setattr(pond, "pond_fish", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(patrol, "read_line", lambda f: (stripe, None, False))
+    patrol.advance(Mock(), Mock(), frame, 0)
+    dx, dy = move.call_args.args[1]
+    assert dx*sign > 0.85 and dy > 0
+    assert patrol.crossing_steps == 1
+    assert pond.canopy_crossing(frame, stripe, (0, -1), starting=True)
+    assert pond.canopy_crossing(frame, mask([(0, 505), (605, 505)]), (sign, 0)) is None
+    frame[:, 606:995] = (93, 68, 16)
+    assert pond.canopy_crossing(frame, stripe, (sign, 0)) is None
+
+
+def test_oblique_rail_after_facing_water():
+    stripe = mask([(383, 140), (691, 650)])
+    direction = next_heading(stripe, (.81, -.59))
+    assert direction and direction[0] < -.5 and direction[1] < -.5

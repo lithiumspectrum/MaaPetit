@@ -232,6 +232,22 @@ def next_heading(mask: Frame, previous: Vector) -> Vector | None:
         length = hypot(ax, ay)
         if abs(ax*by-ay*bx) / hypot(ax-bx, ay-by) < 62:
             return ax/length, ay/length
+    # A facing tap or camera change can leave a continuous rail almost
+    # perpendicular to the remembered heading. Recover its local tangent
+    # only if it extends well past the feet in both directions.
+    near = dx*dx + dy*dy < 180**2
+    if near.sum() >= 900:
+        points = np.column_stack((dx[near], dy[near])).astype(np.float32)
+        vx, vy, cx, cy = cv2.fitLine(points, cv2.DIST_L2, 0, 0.01, 0.01).ravel()
+        if vx*u + vy*v < 0:
+            vx, vy = -vx, -vy
+        along = points @ np.array([vx, vy])
+        across = points @ np.array([-vy, vx])
+        offset = float(cy*vx-cx*vy)
+        if (abs(offset) < 85 and np.percentile(np.abs(across-offset), 90) < 14 and vx*u + vy*v > 0.06
+                and (along < -95).sum() > 240 and (along > 95).sum() > 240):
+            length = hypot(135, offset)
+            return float(135*vx-offset*vy)/length, float(135*vy+offset*vx)/length
     return None
 
 
@@ -427,6 +443,67 @@ def walk(adapter, vector: Vector, *, run: bool = False, face_only: bool = False,
             _release_binding(adapter, key)
 
 
+def canopy_crossing(frame: Frame, mask: Frame, heading: Vector, *, starting: bool = False) -> Vector | None:
+    """Join two collinear stripe ends only across a visible leafy gap."""
+    x, y = PLAYER_TILE_CENTER_XY
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    ends = []
+    for i, (left, top, w, h, area) in enumerate(stats[1:], 1):
+        if area < 400 or max(w, h) < 70:
+            continue
+        yy, xx = np.nonzero(labels[top:top+h, left:left+w] == i)
+        points = np.column_stack((xx+left-x, yy+top-y)).astype(np.float32)
+        start = points[np.argmin(np.sum(points**2, axis=1))]
+        if np.linalg.norm(start) > 490:
+            continue
+        local = points[np.sum((points-start)**2, axis=1) < 115**2]
+        if len(local) < 350:
+            continue
+        vx, vy, cx, cy = cv2.fitLine(local, cv2.DIST_L2, 0, 0.01, 0.01).ravel()
+        axis = np.array([vx, vy])
+        if np.std(local @ np.array([-vy, vx])) > 12:
+            continue
+        center = np.array([cx, cy])
+        ends.append((center + axis * ((start-center) @ axis), axis))
+
+    for a, axis in ends:
+        for b, other in ends:
+            gap = b-a
+            length = float(np.linalg.norm(gap))
+            if not 125 < length < 500:
+                continue
+            unit = gap / length
+            if min(abs(axis @ unit), abs(other @ unit)) < 0.96:
+                continue
+            normal = np.array([-unit[1], unit[0]])
+            offset = float(a @ normal)
+            if abs(offset) > 85 or a @ unit > 90 or b @ unit < 30:
+                continue
+            dx, dy = float(unit[0])/1.22, float(unit[1])
+            norm = hypot(dx, dy)
+            alignment = (dx*heading[0]+dy*heading[1])/norm
+            if alignment < 0.65 and not (starting and abs(alignment) < 0.35 and dx > 0):
+                continue
+            # Check a strip between the endpoints. Grass, a plain gap or
+            # reflections on water are insufficient evidence for a crossing.
+            samples = (np.linspace(a, b, 80)[:, None, :] + [x, y]
+                       + np.arange(-24, 25, 3)[None, :, None]*normal)
+            xx, yy = np.rint(samples).astype(int).transpose(2, 0, 1)
+            strip = frame[yy.clip(0, 719), xx.clip(0, 1279)]
+            hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)
+            leaves = cv2.inRange(hsv, (30, 65, 24), (78, 255, 190))
+            if cv2.countNonZero(leaves) < 0.45*leaves.size or hsv[:, :, 2].std() < 17:
+                continue
+            if cv2.countNonZero(_water_mask(strip)) > 0.12*leaves.size:
+                continue
+            # Correct sideways gradually while still advancing past the trunk.
+            goal = unit*170 + normal*offset
+            dx, dy = float(goal[0])/1.22, float(goal[1])
+            norm = hypot(dx, dy)
+            return dx/norm, dy/norm
+    return None
+
+
 def canopy_ahead(frame: Frame, heading: Vector) -> bool:
     """Flowering crowns cover the stripe even when the distant road is off screen."""
     x = int(640 + 205*heading[0])
@@ -466,6 +543,7 @@ class PondPatrol:
     previous_scene: Frame | None = None
     stalled: int = 0
     probes: int = 0
+    crossing_steps: int = 0
     last_turn: int = -10
     last_camera: int = -10
     retry_view: bool = False
@@ -567,6 +645,26 @@ class PondPatrol:
         if shaded and direction:
             runtime.log("已通过暗色路面复查找回白线。", detail=True)
         marker = marker_distance(frame, self.heading) if self.marked else None
+        if marker is None:
+            crossing = canopy_crossing(frame, mask, self.heading, starting=not self.steps)
+            if crossing is not None:
+                if self.crossing_steps >= 10:
+                    runtime.log("树冠下连续十步未能走出遮挡，停止巡线。")
+                    self.lost = 5
+                    return None
+                self.crossing_steps += 1
+                self.steps += 1
+                self.heading = crossing
+                self.previous_scene = scene
+                self.reset_target()
+                self.skipped = None
+                self.retry_view = False
+                self.straight = self.lost = self.approach_steps = self.attempts = self.probes = 0
+                runtime.log(f"树冠两侧白线相连，沿原方向穿过（{self.crossing_steps}/10）。", detail=True)
+                walk(adapter, crossing)
+                runtime.sleep(0.08)
+                return None
+        self.crossing_steps = 0
         approach = None
         if marker is None:
             approach = approach_line(frame, mask, self.heading if self.steps else None)
